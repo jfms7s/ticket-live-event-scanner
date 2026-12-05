@@ -43,7 +43,9 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore and save are separate steps so a run that fails (e.g. below the threshold)
+      # still saves the binary it built.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: gremlins-cache
         with:
           path: ~/.cache/gremlins-bin
@@ -53,6 +55,7 @@ jobs:
       # it for the install only (setup-go exports GOTOOLCHAIN=local). The mutants themselves
       # run on go.mod's Go from setup-go.
       - name: Install Gremlins
+        id: install-gremlins
         if: steps.gremlins-cache.outputs.cache-hit != 'true'
         env:
           GOTOOLCHAIN: auto
@@ -73,6 +76,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.gremlins-cache.outputs.cache-hit != 'true' && steps.install-gremlins.outcome == 'success'
+        with:
+          path: ~/.cache/gremlins-bin
+          key: gremlins-${{ env.GREMLINS_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
   mutation-diff:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
@@ -91,7 +100,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          files=$(git diff --name-only --diff-filter=AM "origin/$BASE_REF...HEAD" -- \
+          files=$(git diff --name-only --diff-filter=AMR "origin/$BASE_REF...HEAD" -- \
             ':(glob)**/*.go' \
             ':(glob,exclude)**/*_test.go' ':(glob,exclude)cmd/**' ':(glob,exclude)web/frontend/**' \
             | paste -sd, -)
@@ -107,13 +116,16 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restore and save are separate steps so a run that fails (e.g. below the threshold)
+      # still saves the binary it built.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: gremlins-cache
         with:
           path: ~/.cache/gremlins-bin
           key: gremlins-${{ env.GREMLINS_VERSION }}-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install Gremlins
+        id: install-gremlins
         if: steps.gremlins-cache.outputs.cache-hit != 'true'
         env:
           GOTOOLCHAIN: auto
@@ -143,3 +155,9 @@ jobs:
           path: gremlins.json
           if-no-files-found: ignore
           retention-days: 14
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.gremlins-cache.outputs.cache-hit != 'true' && steps.install-gremlins.outcome == 'success'
+        with:
+          path: ~/.cache/gremlins-bin
+          key: gremlins-${{ env.GREMLINS_VERSION }}-${{ runner.os }}-${{ runner.arch }}
