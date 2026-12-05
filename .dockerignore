@@ -12,3 +12,4 @@ web/frontend/dist
 **/node_modules
 *.test
 bin/
+gremlins*.json
