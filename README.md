@@ -22,3 +22,25 @@ npm ci
 npm test
 npm run build
 ```
+
+## Mutation testing
+
+[Gremlins](https://gremlins.dev) v0.7.0 mutates the Go code and checks that the tests notice. Config: `.gremlins.yaml`.
+
+- **Scope:** every Go package except `cmd/` (the entry point) and `web/frontend/` (the `go:embed` stub). `exclude-files` takes regexes matched against paths from the module root, not globs. The scope is written in three places that must stay in sync: `.gremlins.yaml`, the `paths:` list and the changed-files filter in `.github/workflows/mutation.yml`.
+- **Run it locally** (Gremlins 0.7.0 needs Go 1.27 to build; `GOTOOLCHAIN=auto` fetches it):
+
+  ```bash
+  GOTOOLCHAIN=auto go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.7.0
+  mkdir -p ~/.cache/mutation-tmp
+  TMPDIR=~/.cache/mutation-tmp gremlins unleash --output gremlins.json
+  ```
+
+  `gremlins unleash --dry-run` lists the mutants without running them. If coverage fails with `go: no such tool "covdata"`, the Go toolchain that `go.mod` selected was downloaded as a module and lacks that tool (seen with go1.26.0); run with a later patch release, e.g. `GOTOOLCHAIN=go1.26.11`.
+- **Score:** Gremlins' *efficacy*, KILLED / (KILLED + LIVED). Timed-out, not-covered and not-viable mutants are left out of it; *mutant coverage* (KILLED + LIVED over all mutants) is printed beside it. Each mutant runs only its own package's tests (`go test <pkg>`), so code that is covered only by another package's tests (e.g. the `ListEvents` status filter in `internal/webui/repository`, tested only through the `internal/webui/api` handlers) counts as covered but cannot be killed.
+- **Baseline** (2026-12-05, `5ca08b9`): efficacy **85.67%**, mutant coverage 91.41%. 692 mutants: 538 killed, 90 lived, 5 timed out, 59 not covered, 0 not viable. About 13 minutes locally with 2 workers.
+- **Threshold:** `threshold.efficacy: 80` in `.gremlins.yaml` (baseline rounded down, minus 5). Below it, `gremlins unleash` exits non-zero.
+- **Timeouts:** `timeout-coefficient: 3`, so a mutant's `go test` is stopped after three times the unmutated coverage run and counts as TIMED OUT. The scheduler loop (`internal/schedule`) and the delivery poller (`internal/deliver`) can spin forever when a loop condition is mutated; this is what stops them.
+- **CI:** `.github/workflows/mutation.yml`, never a required check. The full run is weekly (Monday 03:17 UTC) and on `workflow_dispatch`, and fails below the threshold. On pull requests that touch an in-scope Go file, `gremlins unleash --diff` mutates only the changed lines and reports without failing the PR; a PR that changes only `.gremlins.yaml` or the workflow gets a `--dry-run` config check instead.
+- **Report:** `gremlins.json` (git-ignored) locally; in CI the `mutation-report` artifact (14 days). Survivors worth a test are tracked outside the repo.
+- **Equivalent mutants:** mark the line with a `//nomutant:<type>` directive and the reason, e.g. `if n > max { //nomutant:conditionals-boundary n == max behaves the same`. The colon form survives `gofmt`; `//nomutant:all` suppresses every mutator, and the directive on its own line above a function or statement covers all of it. Suppressed mutants show as SKIPPED. To drop a whole file, add it to `exclude-files` with a comment.
