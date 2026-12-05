@@ -1,0 +1,15 @@
+# Mutation testing with Gremlins v0.7.0 (see the README's "Mutation testing").
+# Scope: every Go package except the cmd/ entry points and the web/frontend embed.
+# Keep the excludes in sync with the paths: list and the changed-files filter in
+# .github/workflows/mutation.yml.
+unleash:
+  workers: 2
+  # Each mutant's `go test` gets 3x the baseline coverage run before it counts as
+  # TIMED OUT (the schedule loop and the deliver poller can spin forever when mutated).
+  timeout-coefficient: 3
+  threshold:
+    efficacy: 80   # baseline 85.67 (2026-12-05), floor - 5
+  # Regexes matched against paths relative to the module root, not globs.
+  exclude-files:
+    - ^cmd/
+    - ^web/frontend/

@@ -8,3 +8,6 @@ web/frontend/dist/*
 .quality/
 .worktrees/
 .worktrees/
+
+# Gremlins mutation-testing results
+gremlins*.json
