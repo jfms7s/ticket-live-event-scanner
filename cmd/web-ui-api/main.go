@@ -194,8 +194,8 @@ func allDone(chans ...<-chan struct{}) <-chan struct{} {
 }
 
 // startSchedulers runs discovery every hour on the hour and the digest on
-// Sunday at 19:00 Lisbon time (caught up at the next start or hour if that
-// was missed), in the background until ctx is cancelled. The
+// Sunday at 19:00 Lisbon time (caught up at the next start or hour until
+// Monday 19:00 if that was missed), in the background until ctx is cancelled. The
 // returned channel is closed once both have returned. SCRAPER_ENABLED=false
 // turns both off (a dev setup that only wants the dashboard) and
 // DIGEST_ENABLED=false turns off the digest alone; a malformed
@@ -238,14 +238,17 @@ func startSchedulers(ctx context.Context, db *sql.DB, queue *outbox.Queue, sendD
 		go func() {
 			defer wg.Done()
 			// At start-up and at the top of every hour, the digest is sent if
-			// one is due (from Sunday 19:00 Lisbon until it is sent; see
-			// digest.SendIfDue), so a Sunday missed while the pod was down or
-			// restarting is caught up. The hour tick at 19:00 is Sunday's
-			// scheduled send. This one goroutine is the only in-process
-			// sender, so two checks never race.
+			// one is due (from Sunday 19:00 Lisbon to Monday 19:00 unless it
+			// is sent; see digest.SendIfDue), so a Sunday missed while the
+			// pod was down or restarting is caught up. The hour tick at 19:00
+			// is Sunday's scheduled send. This one goroutine is the only
+			// in-process sender, so two checks never race.
 			schedule.Run(ctx, schedule.System{}, schedule.Job{
 				Name: "digest", Timeout: 5 * time.Minute,
 				// Retry a failure a few times now; the next tick tries again.
+				// The week is claimed before each post: a retry after a post
+				// Telegram refused claims it again, and one after an unknown
+				// outcome finds it claimed and posts nothing.
 				Run: func(ctx context.Context) error {
 					return schedule.Retry(ctx, schedule.System{}, 3, 30*time.Second, func(ctx context.Context) error { return job.DigestIfDue(ctx, deps) })
 				},

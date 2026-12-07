@@ -119,10 +119,14 @@ func post(ctx context.Context, client *http.Client, apiBaseURL, method string, d
 		} `json:"result"`
 	}
 
+	// A 2xx reply that is not Telegram's JSON (cut off, or a proxy's page)
+	// most likely follows a message that went out: the outcome is unknown.
 	if err := json.Unmarshal(body, &telegramResp); err != nil {
-		return "", fmt.Errorf("parse telegram response: %w", err)
+		return "", fmt.Errorf("%w: parse telegram response: %w", ErrDeliveryUnknown, err)
 	}
 
+	// ok=false is Telegram's answer that the request failed and the message
+	// was not sent: a known failure.
 	if !telegramResp.OK {
 		// Extract error message if available
 		if telegramResp.Error != 0 {
@@ -135,8 +139,8 @@ func post(ctx context.Context, client *http.Client, apiBaseURL, method string, d
 }
 
 // ErrDeliveryUnknown marks a failure after the request may have reached
-// Telegram (a transport error or timeout, a cut-off response): the message
-// may have been delivered. sendMessage has no idempotency key, so a caller
+// Telegram (a transport error or timeout, a cut-off response, a 2xx reply
+// that cannot be parsed): the message may have been delivered. sendMessage has no idempotency key, so a caller
 // that must not post twice should not retry these.
 var ErrDeliveryUnknown = errors.New("telegram delivery unknown")
 

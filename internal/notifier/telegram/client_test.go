@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -234,6 +235,38 @@ func TestSendTelegramMessageMalformedJSON(t *testing.T) {
 
 	if messageID != "" {
 		t.Errorf("expected empty messageID on error, got %s", messageID)
+	}
+}
+
+// A 2xx reply that cannot be read as Telegram's answer probably means the
+// message went out: the outcome is unknown, so a caller does not post it
+// again. ok=false is Telegram saying the message was not sent: a known
+// failure, safe to retry.
+func TestSendTextOutcomeOfA2xxReply(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body        string
+		wantUnknown bool
+	}{
+		"not JSON":                 {body: "<html>upstream proxy</html>", wantUnknown: true},
+		"truncated":                {body: `{"ok":true,"result":{"message_id":7`, wantUnknown: true},
+		"empty":                    {body: "", wantUnknown: true},
+		"ok=false with error code": {body: `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`, wantUnknown: false},
+		"ok=false, no error code":  {body: `{"ok":false}`, wantUnknown: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+
+			id, err := sendText(context.Background(), server.Client(), server.URL+"/botTOKEN", "chat", "hi")
+			if err == nil {
+				t.Fatalf("sendText = %q, nil; want an error", id)
+			}
+			if got := errors.Is(err, ErrDeliveryUnknown); got != tc.wantUnknown {
+				t.Errorf("errors.Is(%v, ErrDeliveryUnknown) = %v, want %v", err, got, tc.wantUnknown)
+			}
+		})
 	}
 }
 
