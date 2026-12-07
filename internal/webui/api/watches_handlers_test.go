@@ -1,14 +1,21 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/runs"
+	"github.com/jfms7s/ticket-live-event-scanner/internal/store"
 )
 
 func watchesServer(t *testing.T) (*App, *httptest.Server) {
@@ -105,6 +112,126 @@ func TestUpdateWatchErrors(t *testing.T) {
 		if code, _ := send(t, srv, http.MethodPatch, "/api/watches/fado-hub-500", body); code != http.StatusBadRequest {
 			t.Errorf("PATCH %.20q = %d, want 400", body, code)
 		}
+	}
+}
+
+// addWatches adds n enabled watches, hub-1 to hub-n, through the API.
+func addWatches(t *testing.T, srv *httptest.Server, n int) {
+	t.Helper()
+	for i := 1; i <= n; i++ {
+		if code, body := send(t, srv, http.MethodPost, "/api/watches", fmt.Sprintf(`{"url":"hub-%d"}`, i)); code != http.StatusCreated {
+			t.Fatalf("POST hub-%d = %d %s", i, code, body)
+		}
+	}
+}
+
+// isCapError reports whether a response is the enabled-watch cap's refusal:
+// 409 with its own message, so the dashboard never mistakes it for the rate
+// limiter's 429 or the duplicate's 409.
+func isCapError(code int, body string) bool {
+	var e errorResponse
+	return code == http.StatusConflict && json.Unmarshal([]byte(body), &e) == nil && e.Error == errTooManyWatches
+}
+
+func TestTheWatchPastTheCapIsRefused(t *testing.T) {
+	_, srv := watchesServer(t)
+	addWatches(t, srv, maxEnabledWatches)
+
+	code, body := send(t, srv, http.MethodPost, "/api/watches", `{"url":"one-more-999"}`)
+	if !isCapError(code, body) {
+		t.Fatalf("POST watch %d = %d %s, want 409 %q", maxEnabledWatches+1, code, body, errTooManyWatches)
+	}
+	if !strings.Contains(body, strconv.Itoa(maxEnabledWatches)) {
+		t.Errorf("the cap error %s does not say what the cap is", body)
+	}
+
+	// Disabling one frees its place.
+	if code, body := send(t, srv, http.MethodPatch, "/api/watches/hub-1", `{"enabled":false}`); code != http.StatusOK {
+		t.Fatalf("PATCH hub-1 enabled=false = %d %s", code, body)
+	}
+	if code, body := send(t, srv, http.MethodPost, "/api/watches", `{"url":"one-more-999"}`); code != http.StatusCreated {
+		t.Fatalf("POST after disabling one = %d %s, want 201", code, body)
+	}
+
+	// Re-enabling takes a place too.
+	if code, body := send(t, srv, http.MethodPatch, "/api/watches/hub-1", `{"enabled":true}`); !isCapError(code, body) {
+		t.Errorf("PATCH hub-1 enabled=true past the cap = %d %s, want 409 %q", code, body, errTooManyWatches)
+	}
+	// Renaming a disabled watch at the cap is fine.
+	if code, body := send(t, srv, http.MethodPatch, "/api/watches/hub-1", `{"label":"Old"}`); code != http.StatusOK {
+		t.Errorf("PATCH hub-1 label at the cap = %d %s, want 200", code, body)
+	}
+}
+
+// Concurrent adds at the cap cannot both take the last place: the count and
+// the insert share one IMMEDIATE transaction on the production DSN. Another
+// connection holds the write lock while the requests arrive and lets go once
+// they are all waiting, so a count taken outside the transaction would see
+// the last place free in every one of them.
+func TestConcurrentAddsCannotPassTheCap(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "scanner.db")
+	db, err := store.Open(ctx, store.Options{Path: path, AllowEmpty: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	srv := httptest.NewServer(RequireCustomHeader(NewApp(db, nil).NewMux()))
+	t.Cleanup(srv.Close)
+	addWatches(t, srv, maxEnabledWatches-1)
+
+	other, err := store.OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { other.Close() })
+	lock, err := other.BeginTx(ctx, nil) // IMMEDIATE: takes the write lock
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const racers = 8
+	codes := make([]int, racers)
+	var wg sync.WaitGroup
+	for i := range racers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/watches", strings.NewReader(fmt.Sprintf(`{"url":"racer-%d"}`, 900+i)))
+			req.Header.Set(CustomHeader, "test")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			codes[i] = resp.StatusCode
+		}()
+	}
+	// Long enough for the requests to reach the lock; well inside the 5 s
+	// busy_timeout they wait on it with.
+	time.Sleep(200 * time.Millisecond)
+	if err := lock.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	created := 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusCreated:
+			created++
+		case http.StatusConflict:
+		default:
+			t.Errorf("a concurrent POST answered %d, want 201 or 409", c)
+		}
+	}
+	var enabled int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM watches WHERE enabled`).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if created != 1 || enabled != maxEnabledWatches {
+		t.Errorf("%d concurrent POSTs created %d, %d enabled; want 1 created and %d enabled", racers, created, enabled, maxEnabledWatches)
 	}
 }
 

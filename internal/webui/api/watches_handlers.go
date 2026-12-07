@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -18,7 +19,20 @@ import (
 const (
 	maxWatchBodyBytes = 4 << 10
 	maxLabelLen       = 80
+	// maxEnabledWatches caps the enabled watches. Every one costs a hub fetch
+	// and its detail fetches each hourly run, each after the request delay,
+	// so without a cap a long list pushes a run past job.ScrapeTimeout and
+	// hits ticketline.pt harder than intended. Watches seeded from
+	// TICKETLINE_HUB_PAGES are not refused, and an install already past the
+	// cap keeps its watches; only adding or re-enabling one is refused.
+	maxEnabledWatches = 20
 )
+
+// errTooManyWatches is the cap's refusal. It is a 409 (the watch list's state
+// is in the way, as for a duplicate) rather than a 429, which is the rate
+// limiter's "try again later": waiting does not lift the cap, disabling a
+// watch does.
+var errTooManyWatches = fmt.Sprintf("at most %d hub pages can be watched at once: disable one first", maxEnabledWatches)
 
 // watchResponse is a watch with its ticketline hub ID, which the dashboard
 // matches against the run log.
@@ -72,9 +86,13 @@ func (app *App) handleAddWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	added, err := watch.Add(r.Context(), app.db, slug, label, time.Now())
+	added, err := watch.Add(r.Context(), app.db, slug, label, time.Now(), maxEnabledWatches)
 	if errors.Is(err, watch.ErrDuplicate) {
 		writeError(w, http.StatusConflict, "this hub is already watched")
+		return
+	}
+	if errors.Is(err, watch.ErrTooManyEnabled) {
+		writeError(w, http.StatusConflict, errTooManyWatches)
 		return
 	}
 	if err != nil {
@@ -108,9 +126,13 @@ func (app *App) handleUpdateWatch(w http.ResponseWriter, r *http.Request) {
 		body.Label = &label
 	}
 
-	updated, err := watch.Update(r.Context(), app.db, r.PathValue("slug"), body.Enabled, body.Label)
+	updated, err := watch.Update(r.Context(), app.db, r.PathValue("slug"), body.Enabled, body.Label, maxEnabledWatches)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "watch not found")
+		return
+	}
+	if errors.Is(err, watch.ErrTooManyEnabled) {
+		writeError(w, http.StatusConflict, errTooManyWatches)
 		return
 	}
 	if err != nil {

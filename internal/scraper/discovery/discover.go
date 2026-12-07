@@ -19,7 +19,7 @@ func (s *Scraper) Discover(ctx context.Context) error {
 	var errorCount int
 	today := s.now().In(lisbon).Format(dateLayout)
 
-	for _, hubSlug := range s.cfg.HubPages {
+	for i, hubSlug := range s.cfg.HubPages {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -43,7 +43,7 @@ func (s *Scraper) Discover(ctx context.Context) error {
 
 		hub := HubStats{Slug: hubSlug, ID: hubID}
 		published := s.Stats.EventsPublished
-		hub.Err = s.fetchHubPage(ctx, hubSlug, hubID, today, &hub)
+		hub.Err = s.scrapeHub(ctx, hubSlug, hubID, today, len(s.cfg.HubPages)-i, &hub)
 		hub.NewEvents = s.Stats.EventsPublished - published
 		s.Stats.Hubs = append(s.Stats.Hubs, hub)
 		if hub.Err != nil {
@@ -58,6 +58,37 @@ func (s *Scraper) Discover(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// scrapeHub runs fetchHubPage under the hub's own budget (hubBudget, worked
+// out now from what is left of the run and hubsLeft, this hub included), so a
+// slow or hanging hub is abandoned and the run goes on to the next one. A hub
+// cut that way fails with an error that says so; one stopped because the run
+// itself ended does not.
+func (s *Scraper) scrapeHub(ctx context.Context, hubSlug string, hubID int64, today string, hubsLeft int, hub *HubStats) error {
+	deadline, hasDeadline := ctx.Deadline()
+	budget := hubBudget(time.Until(deadline), hasDeadline, hubsLeft, s.hubTimeout, s.hubFloor)
+	hctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	err := s.fetchHubPage(hctx, hubSlug, hubID, today, hub)
+	if err != nil && ctx.Err() == nil && errors.Is(hctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("hub page %d timed out after %v: %w", hubID, budget, hctx.Err())
+	}
+	return err
+}
+
+// hubBudget is how long a hub may take: an equal share of the run's
+// remaining time among the hubsLeft hubs still to scrape, at most limit and
+// at least floor (limit wins if floor is above it). Without a run deadline
+// it is limit. Because it is worked out as each hub starts, time a fast hub
+// does not use goes to the hubs after it. The share is truncated to the
+// millisecond so the timed-out error reads cleanly.
+func hubBudget(remaining time.Duration, hasDeadline bool, hubsLeft int, limit, floor time.Duration) time.Duration {
+	if !hasDeadline {
+		return limit
+	}
+	share := (remaining / time.Duration(max(hubsLeft, 1))).Truncate(time.Millisecond)
+	return min(max(share, floor), limit)
 }
 
 // fetchHubPage fetches a venue/series hub page (the project design doc,
@@ -106,7 +137,11 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 			continue
 		}
 
-		time.Sleep(time.Duration(s.cfg.RequestDelayMS) * time.Millisecond)
+		// Once the hub's time is up, stop: the sessions left would each
+		// still wait out the request delay only to fail.
+		if err := sleep(ctx, time.Duration(s.cfg.RequestDelayMS)*time.Millisecond); err != nil {
+			return fmt.Errorf("hub page %d: %w", hubID, err)
+		}
 
 		if err := s.fetchAndPublishEvent(ctx, sess, hubSlug); errors.Is(err, errSkip) {
 			s.skip(ctx, sess.EventID, err)
@@ -121,6 +156,22 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 	}
 
 	return nil
+}
+
+// sleep waits d, or returns ctx's error as soon as it is done (at once if it
+// already is).
+func sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // lisbon is the venue's time zone: "today" for future sessions is a

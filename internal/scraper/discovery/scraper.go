@@ -19,6 +19,19 @@ const baseURL = "https://www.ticketline.pt"
 // httpTimeout bounds each individual page fetch.
 const httpTimeout = 15 * time.Second
 
+// hubTimeout is the most one hub page and its sessions' detail pages may
+// take: a hub's first run fetches a detail page per session, each after the
+// request delay, and three minutes leaves room for about a hundred of them.
+// A hub gets less when the run (job.ScrapeTimeout, 15 minutes) has less left
+// per hub still to scrape (see hubBudget), so slow or hanging hubs at the
+// front cannot use up the run and the hubs after them still run.
+const hubTimeout = 3 * time.Minute
+
+// hubBudgetFloor is the least time a hub is given, so one is never started
+// with a budget too short to fetch anything. The run's own deadline still
+// applies on top of it.
+const hubBudgetFloor = 30 * time.Second
+
 // Stats tracks counters for a single discovery run.
 type Stats struct {
 	EventsFound     int
@@ -68,8 +81,12 @@ type Scraper struct {
 	skipped  skipStore
 	skipIDs  map[int64]bool
 	// now is the clock "future session" is counted against.
-	now   func() time.Time
-	Stats Stats
+	now func() time.Time
+	// hubTimeout and hubFloor bound each hub's budget (see the constants
+	// and hubBudget); tests shorten them.
+	hubTimeout time.Duration
+	hubFloor   time.Duration
+	Stats      Stats
 }
 
 // New constructs a Scraper that queues what it finds through q and reads
@@ -83,14 +100,16 @@ func New(cfg config.Config, db *sql.DB, q enqueuer) *Scraper {
 // production, an httptest server in tests).
 func newScraper(cfg config.Config, site string, db *sql.DB, q enqueuer) *Scraper {
 	return &Scraper{
-		cfg:      cfg,
-		baseURL:  site,
-		fetcher:  fetch.New(cfg.UserAgent, httpTimeout),
-		db:       db,
-		queue:    q,
-		knownIDs: make(map[int64]bool),
-		skipped:  newSkipStore(db),
-		skipIDs:  make(map[int64]bool),
-		now:      time.Now,
+		cfg:        cfg,
+		baseURL:    site,
+		fetcher:    fetch.New(cfg.UserAgent, httpTimeout),
+		db:         db,
+		queue:      q,
+		knownIDs:   make(map[int64]bool),
+		skipped:    newSkipStore(db),
+		skipIDs:    make(map[int64]bool),
+		now:        time.Now,
+		hubTimeout: hubTimeout,
+		hubFloor:   hubBudgetFloor,
 	}
 }

@@ -35,6 +35,10 @@ type Watch struct {
 // ErrDuplicate is returned by Add for a slug that is already watched.
 var ErrDuplicate = errors.New("hub is already watched")
 
+// ErrTooManyEnabled is returned by Add and Update when the watch would be one
+// enabled watch past their limit.
+var ErrTooManyEnabled = errors.New("too many enabled watches")
+
 const timestampLayout = "2006-01-02T15:04:05Z"
 
 // Slug extracts the bare slug from a hub page URL, "/evento/{slug}" path or
@@ -102,7 +106,17 @@ func Parse(raw string) (string, error) {
 
 // List returns every watch, oldest first.
 func List(ctx context.Context, db *sql.DB) ([]Watch, error) {
-	rows, err := db.QueryContext(ctx, `SELECT slug, label, enabled, added_at FROM watches ORDER BY added_at, slug`)
+	return list(ctx, db)
+}
+
+// querier is a *sql.DB or a *sql.Tx.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func list(ctx context.Context, q querier) ([]Watch, error) {
+	rows, err := q.QueryContext(ctx, `SELECT slug, label, enabled, added_at FROM watches ORDER BY added_at, slug`)
 	if err != nil {
 		return nil, err
 	}
@@ -118,9 +132,37 @@ func List(ctx context.Context, db *sql.DB) ([]Watch, error) {
 	return out, rows.Err()
 }
 
-// Add inserts an enabled watch. It returns ErrDuplicate if slug exists.
-func Add(ctx context.Context, db *sql.DB, slug, label string, now time.Time) (Watch, error) {
-	existing, err := List(ctx, db)
+// checkLimit returns ErrTooManyEnabled if limit watches are enabled already.
+// A limit of 0 is no limit.
+func checkLimit(ctx context.Context, q querier, limit int) error {
+	if limit <= 0 {
+		return nil
+	}
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM watches WHERE enabled`).Scan(&n); err != nil {
+		return err
+	}
+	if n >= limit {
+		return ErrTooManyEnabled
+	}
+	return nil
+}
+
+// Add inserts an enabled watch. It returns ErrDuplicate if slug exists, and
+// ErrTooManyEnabled if limit watches are enabled already (0: no limit, which
+// is how the TICKETLINE_HUB_PAGES seed is added).
+//
+// The checks and the insert are one transaction. store opens SQLite with
+// IMMEDIATE transactions, so it holds the write lock from the first read and
+// two concurrent adds cannot both take the last place.
+func Add(ctx context.Context, db *sql.DB, slug, label string, now time.Time, limit int) (Watch, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return Watch{}, err
+	}
+	defer tx.Rollback()
+
+	existing, err := list(ctx, tx)
 	if err != nil {
 		return Watch{}, err
 	}
@@ -132,9 +174,12 @@ func Add(ctx context.Context, db *sql.DB, slug, label string, now time.Time) (Wa
 			return Watch{}, ErrDuplicate
 		}
 	}
+	if err := checkLimit(ctx, tx, limit); err != nil {
+		return Watch{}, err
+	}
 
 	w := Watch{Slug: slug, Label: label, Enabled: true, AddedAt: now.UTC().Format(timestampLayout)}
-	res, err := db.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`INSERT OR IGNORE INTO watches (slug, label, enabled, added_at) VALUES (?, ?, 1, ?)`,
 		w.Slug, w.Label, w.AddedAt)
 	if err != nil {
@@ -143,26 +188,43 @@ func Add(ctx context.Context, db *sql.DB, slug, label string, now time.Time) (Wa
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return Watch{}, ErrDuplicate
 	}
-	return w, nil
+	return w, tx.Commit()
 }
 
 // Update changes the enabled flag and/or the label (nil leaves it). It
-// returns sql.ErrNoRows if slug is not a watch.
-func Update(ctx context.Context, db *sql.DB, slug string, enabled *bool, label *string) (Watch, error) {
+// returns sql.ErrNoRows if slug is not a watch, and ErrTooManyEnabled
+// (changing nothing) if it would enable a disabled watch while limit watches
+// are enabled already (0: no limit). Like Add, it is one transaction.
+func Update(ctx context.Context, db *sql.DB, slug string, enabled *bool, label *string, limit int) (Watch, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return Watch{}, err
+	}
+	defer tx.Rollback()
+
+	var w Watch
+	if err := tx.QueryRowContext(ctx, `SELECT slug, label, enabled, added_at FROM watches WHERE slug = ?`, slug).
+		Scan(&w.Slug, &w.Label, &w.Enabled, &w.AddedAt); err != nil {
+		return Watch{}, err
+	}
 	if enabled != nil {
-		if _, err := db.ExecContext(ctx, `UPDATE watches SET enabled = ? WHERE slug = ?`, *enabled, slug); err != nil {
+		if *enabled && !w.Enabled {
+			if err := checkLimit(ctx, tx, limit); err != nil {
+				return Watch{}, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE watches SET enabled = ? WHERE slug = ?`, *enabled, slug); err != nil {
 			return Watch{}, err
 		}
+		w.Enabled = *enabled
 	}
 	if label != nil {
-		if _, err := db.ExecContext(ctx, `UPDATE watches SET label = ? WHERE slug = ?`, *label, slug); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE watches SET label = ? WHERE slug = ?`, *label, slug); err != nil {
 			return Watch{}, err
 		}
+		w.Label = *label
 	}
-	var w Watch
-	err := db.QueryRowContext(ctx, `SELECT slug, label, enabled, added_at FROM watches WHERE slug = ?`, slug).
-		Scan(&w.Slug, &w.Label, &w.Enabled, &w.AddedAt)
-	return w, err
+	return w, tx.Commit()
 }
 
 // Disabled returns the slugs of disabled watches; nil without a table.
@@ -233,7 +295,9 @@ func Resolve(ctx context.Context, db *sql.DB, seed []string, now time.Time) ([]s
 		if _, err := Parse(slug); err != nil {
 			continue
 		}
-		switch _, err := Add(ctx, db, slug, "", now); {
+		// The seed is the operator's own list, so the dashboard's cap on
+		// enabled watches does not apply to it.
+		switch _, err := Add(ctx, db, slug, "", now, 0); {
 		case err == nil:
 			added++
 		case errors.Is(err, ErrDuplicate):
