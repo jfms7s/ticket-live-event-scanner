@@ -25,7 +25,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: false
+          # Credentials stay for this job only: release-gate.sh fetches main again, and
+          # that fetch needs the token if the repo is ever made private. The token is
+          # contents: read and only the repo's own script runs after this step.
+          persist-credentials: true
       - name: Check the commit is on main
         env:
           GATE_EVENT: ${{ github.event_name }}
