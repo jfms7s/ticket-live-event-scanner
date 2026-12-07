@@ -230,10 +230,13 @@ func TestNewRefusesAPathItCannotUse(t *testing.T) {
 	}
 }
 
-func TestLatestIsTheNewestBackup(t *testing.T) {
+func TestLoadLatestFindsTheNewestBackup(t *testing.T) {
 	db, dbPath := newDB(t)
 	dir := t.TempDir()
 	b := newBackup(t, db, dir, dbPath, at)
+	if _, ok := b.loadLatest(); ok {
+		t.Error("loadLatest found a backup in an empty directory")
+	}
 	if _, ok := b.Latest(); ok {
 		t.Error("Latest found a backup in an empty directory")
 	}
@@ -241,9 +244,159 @@ func TestLatestIsTheNewestBackup(t *testing.T) {
 	touch(t, filepath.Join(dir, "x-20261206T033000Z.db"))
 	touch(t, filepath.Join(dir, "x-20261209T000000Z.db.tmp"))
 	touch(t, filepath.Join(dir, "y-20261209T000000Z.db"))
-	got, ok := b.Latest()
-	if want := time.Date(2026, 12, 6, 3, 30, 0, 0, time.UTC); !ok || !got.Equal(want) {
+	want := time.Date(2026, 12, 6, 3, 30, 0, 0, time.UTC)
+	if got, ok := b.loadLatest(); !ok || !got.Equal(want) {
+		t.Errorf("loadLatest = %v, %v; want %v", got, ok, want)
+	}
+	if got, ok := b.Latest(); !ok || !got.Equal(want) {
 		t.Errorf("Latest = %v, %v; want %v", got, ok, want)
+	}
+}
+
+// A name stamped more than a day after now (the clock jumped once) is not
+// the latest backup: it would hide a stale backup from the start-up check
+// and from the metric for good. One stamped less than a day ahead is.
+func TestLoadLatestIgnoresBackupsStampedInTheFuture(t *testing.T) {
+	db, dbPath := newDB(t)
+	dir := t.TempDir()
+	b := newBackup(t, db, dir, dbPath, at)
+	touch(t, filepath.Join(dir, "x-20261209T000000Z.db")) // 44h30 after at
+	if _, ok := b.loadLatest(); ok {
+		t.Error("loadLatest took a backup stamped two days ahead as the latest")
+	}
+	touch(t, filepath.Join(dir, "x-20261206T033000Z.db"))
+	touch(t, filepath.Join(dir, "x-20261208T023000Z.db")) // 23h after at
+	want := time.Date(2026, 12, 8, 2, 30, 0, 0, time.UTC)
+	if got, ok := b.loadLatest(); !ok || !got.Equal(want) {
+		t.Errorf("loadLatest = %v, %v; want %v", got, ok, want)
+	}
+}
+
+// Backups stamped more than a day ahead neither count toward Keep nor are
+// pruned; a run names them in one warning so the owner can remove them.
+func TestRunLeavesBackupsStampedInTheFutureAndWarns(t *testing.T) {
+	w := watchLog(t)
+	db, dbPath := newDB(t)
+	dir := t.TempDir()
+	var old, future []string
+	for day := 1; day <= 7; day++ {
+		name := "x-" + time.Date(2026, 11, day, 3, 30, 0, 0, time.UTC).Format(stampLayout) + ".db"
+		touch(t, filepath.Join(dir, name))
+		old = append(old, name)
+	}
+	for day := 1; day <= 7; day++ {
+		name := "x-" + time.Date(2027, 1, day, 3, 30, 0, 0, time.UTC).Format(stampLayout) + ".db"
+		touch(t, filepath.Join(dir, name))
+		future = append(future, name)
+	}
+
+	b := newBackup(t, db, dir, dbPath, at)
+	if err := b.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	want := append(slices.Clone(old[1:]), future...)
+	want = append(want, "x-20261207T033000Z.db")
+	slices.Sort(want)
+	if got := names(t, dir); !slices.Equal(got, want) {
+		t.Errorf("backup dir holds\n%v\nwant\n%v", got, want)
+	}
+	if got, ok := b.Latest(); !ok || !got.Equal(at) {
+		t.Errorf("Latest = %v, %v; want %v", got, ok, at)
+	}
+	logged := w.String()
+	if n := strings.Count(logged, "WARNING"); n != 1 {
+		t.Errorf("logged %d warnings, want 1:\n%s", n, logged)
+	}
+	for _, name := range future {
+		if !strings.Contains(logged, name) {
+			t.Errorf("the warning does not name %s:\n%s", name, logged)
+		}
+	}
+}
+
+// The metric is served from memory: a scrape never reads BACKUP_DIR, which
+// on a hung NFS mount would block it.
+func TestLatestDoesNotReadTheDirectory(t *testing.T) {
+	db, dbPath := newDB(t)
+	dir := filepath.Join(t.TempDir(), "backups")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := newBackup(t, db, dir, dbPath, at)
+	touch(t, filepath.Join(dir, "x-20261206T033000Z.db"))
+	b.loadLatest()
+
+	// The directory is gone, and a file stands in its place.
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, dir)
+	want := time.Date(2026, 12, 6, 3, 30, 0, 0, time.UTC)
+	if got, ok := b.Latest(); !ok || !got.Equal(want) {
+		t.Errorf("Latest = %v, %v; want %v (from memory)", got, ok, want)
+	}
+}
+
+func TestRunSetsLatest(t *testing.T) {
+	db, dbPath := newDB(t)
+	dir := t.TempDir()
+	b := newBackup(t, db, dir, dbPath, at)
+	if err := b.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := b.Latest(); !ok || !got.Equal(at) {
+		t.Errorf("Latest = %v, %v; want %v", got, ok, at)
+	}
+}
+
+// A temp file this run did not create (here a directory in its way, which
+// the clean-up of unfinished copies leaves alone) is not removed.
+func TestRunDoesNotRemoveATempFileItDidNotCreate(t *testing.T) {
+	db, dbPath := newDB(t)
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "x-20261207T033000Z.db.tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := newBackup(t, db, dir, dbPath, at).Run(context.Background()); err == nil {
+		t.Fatal("Run succeeded with its temp file's name taken")
+	}
+	if fi, err := os.Stat(tmp); err != nil || !fi.IsDir() {
+		t.Errorf("the directory in the way is gone: %v", err)
+	}
+}
+
+// A copy cut off midway (the run's context ends while VACUUM INTO is
+// writing) leaves no temp file behind.
+func TestACopyInterruptedMidwayLeavesNoTempFile(t *testing.T) {
+	db, dbPath := newDB(t)
+	// About 5 MB, more than SQLite's 2 MB page cache, so the copy
+	// spills to the file as it goes and takes a moment to finish.
+	if _, err := db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 5000)
+		INSERT INTO t (name) SELECT randomblob(1000) FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "x-20261207T033000Z.db.tmp")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		// Cancel once the copy has started writing.
+		for ctx.Err() == nil {
+			if fi, err := os.Stat(tmp); err == nil && fi.Size() > 0 {
+				cancel()
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	err := newBackup(t, db, dir, dbPath, at).Run(ctx)
+	if err == nil {
+		t.Skip("the copy finished before it could be cancelled")
+	}
+	if got := names(t, dir); len(got) != 0 {
+		t.Errorf("backup dir holds %v after an interrupted copy, want nothing", got)
 	}
 }
 

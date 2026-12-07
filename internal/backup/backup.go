@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/schedule"
@@ -33,6 +34,11 @@ const stampLayout = "20060102T150405Z"
 // once it is complete, so a file without it is always a whole backup.
 const tmpSuffix = ".tmp"
 
+// futureSlack is how far after now a backup's stamp may be and still count.
+// A name stamped later than that was written while the clock was wrong; it
+// is neither the latest backup nor pruned (see list).
+const futureSlack = 24 * time.Hour
+
 // runTimeout bounds one backup. The database is a few megabytes; a run
 // this long is stuck.
 const runTimeout = 10 * time.Minute
@@ -45,6 +51,11 @@ type Backup struct {
 	// <name>-<stamp>.db, and nothing else in dir is touched.
 	name string
 	now  func() time.Time
+	// latest is when the newest backup was taken, nil when there is none:
+	// loaded from dir at start-up and set by each run that writes one, so
+	// Latest (the /metrics scrape) never reads dir, which on a hung NFS
+	// mount would block it.
+	latest atomic.Pointer[time.Time]
 }
 
 // New returns a Backup of db (the database at dbPath) into dir. dir must be
@@ -89,7 +100,7 @@ func Start(ctx context.Context, db *sql.DB, dir, dbPath string) (<-chan struct{}
 		close(done)
 		return done, nil
 	}
-	latest, ok := b.Latest()
+	latest, ok := b.loadLatest()
 	atStart := !ok || b.now().Sub(latest) >= 24*time.Hour
 	go func() {
 		defer close(done)
@@ -114,6 +125,14 @@ func (b *Backup) Run(ctx context.Context) error {
 		return fmt.Errorf("%s already exists", final)
 	}
 	tmp := final + tmpSuffix
+	// Create the copy's file with mode 0600, so it is never readable by
+	// others, not even while being written. A file already there is not
+	// this run's, and is left alone.
+	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", tmp, err)
+	}
+	f.Close()
 	if err := b.copyTo(ctx, tmp); err != nil {
 		os.Remove(tmp)
 		return err
@@ -122,27 +141,34 @@ func (b *Backup) Run(ctx context.Context) error {
 		os.Remove(tmp)
 		return fmt.Errorf("rename %s: %w", tmp, err)
 	}
+	b.syncDir()
+	b.setLatest(stamp)
 	if fi, err := os.Stat(final); err == nil {
 		log.Printf("backup: wrote %s (%d bytes)", final, fi.Size())
 	}
 	return b.prune()
 }
 
-// copyTo writes the database into tmp, which it creates with mode 0600 so
-// the copy is never readable by others, not even while being written.
-func (b *Backup) copyTo(ctx context.Context, tmp string) error {
-	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+// syncDir makes the rename durable. A file system that cannot sync a
+// directory is not an error: the backup itself is synced.
+func (b *Backup) syncDir() {
+	d, err := os.Open(b.dir)
 	if err != nil {
-		return fmt.Errorf("create %s: %w", tmp, err)
+		return
 	}
-	f.Close()
+	defer d.Close()
+	_ = d.Sync()
+}
+
+// copyTo writes the database into tmp, an empty file.
+func (b *Backup) copyTo(ctx context.Context, tmp string) error {
 	// VACUUM INTO accepts an empty file as its target. The path is a bound
 	// parameter, never part of the SQL text. It is absolute, so SQLite never
 	// reads it as a "file:" URI.
 	if _, err := b.db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
 		return fmt.Errorf("copy the database to %s: %w", tmp, err)
 	}
-	f, err = os.OpenFile(tmp, os.O_RDWR, 0)
+	f, err := os.OpenFile(tmp, os.O_RDWR, 0)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", tmp, err)
 	}
@@ -175,11 +201,20 @@ func (b *Backup) removeTemps() {
 	}
 }
 
-// prune removes all but the newest Keep backups.
+// prune removes all but the newest Keep backups. Backups stamped in the
+// future are not counted and not removed, but named in a warning.
 func (b *Backup) prune() error {
-	all, err := b.list()
+	all, future, err := b.list()
 	if err != nil {
 		return err
+	}
+	if len(future) > 0 {
+		names := make([]string, len(future))
+		for i, f := range future {
+			names[i] = f.name
+		}
+		log.Printf("WARNING backup: %s in %s are stamped more than a day after now (the clock was wrong when they were written?); they are neither the latest backup nor pruned: remove them by hand",
+			strings.Join(names, ", "), b.dir)
 	}
 	var errs []error
 	for _, f := range all[min(Keep, len(all)):] {
@@ -197,33 +232,67 @@ type file struct {
 	at   time.Time
 }
 
-// list returns the backups in dir, newest first.
-func (b *Backup) list() ([]file, error) {
+// list returns the backups in dir, newest first, and apart those stamped
+// more than futureSlack after now. Such a name, written once while the
+// clock was ahead, would otherwise rank newest for good: never pruned,
+// hiding a stale backup from the start-up check and the metric, and with
+// Keep of them every new backup would be pruned as soon as written.
+func (b *Backup) list() (backups, future []file, err error) {
 	entries, err := os.ReadDir(b.dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []file
+	limit := b.now().Add(futureSlack)
 	for _, e := range entries {
 		if !e.Type().IsRegular() {
 			continue
 		}
-		if at, ok := b.stamp(e.Name()); ok {
-			out = append(out, file{e.Name(), at})
+		at, ok := b.stamp(e.Name())
+		switch {
+		case !ok:
+		case at.After(limit):
+			future = append(future, file{e.Name(), at})
+		default:
+			backups = append(backups, file{e.Name(), at})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].at.After(out[j].at) })
-	return out, nil
+	sort.Slice(backups, func(i, j int) bool { return backups[i].at.After(backups[j].at) })
+	sort.Slice(future, func(i, j int) bool { return future[i].name < future[j].name })
+	return backups, future, nil
 }
 
-// Latest returns when the newest backup in dir was taken; false when there
-// is none or dir can't be read.
-func (b *Backup) Latest() (time.Time, bool) {
-	all, err := b.list()
+// loadLatest reads when the newest backup in dir was taken into memory,
+// and returns it; false when there is none or dir can't be read.
+func (b *Backup) loadLatest() (time.Time, bool) {
+	all, _, err := b.list()
 	if err != nil || len(all) == 0 {
 		return time.Time{}, false
 	}
+	b.setLatest(all[0].at)
 	return all[0].at, true
+}
+
+// setLatest records at as the newest backup unless a newer one is known.
+func (b *Backup) setLatest(at time.Time) {
+	for {
+		old := b.latest.Load()
+		if old != nil && !at.After(*old) {
+			return
+		}
+		if b.latest.CompareAndSwap(old, &at) {
+			return
+		}
+	}
+}
+
+// Latest returns when the newest backup was taken; false when there is
+// none. It reads what start-up found and the runs since wrote, never dir.
+func (b *Backup) Latest() (time.Time, bool) {
+	at := b.latest.Load()
+	if at == nil {
+		return time.Time{}, false
+	}
+	return *at, true
 }
 
 func (b *Backup) fileName(at time.Time) string {
