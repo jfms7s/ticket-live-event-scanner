@@ -127,10 +127,7 @@ func TestGlobalRouteBudgetBitesAcrossAddresses(t *testing.T) {
 	h := limitedApp(t, l)
 
 	for i := 0; i < routeBudget.burst; i++ {
-		addr := fmt.Sprintf("203.0.113.%d:4000", i%250+1)
-		if i >= 250 {
-			addr = fmt.Sprintf("198.51.100.%d:4000", i%250+1)
-		}
+		addr := fmt.Sprintf("203.0.113.%d:4000", i+1)
 		if rec := do(h, http.MethodPost, "/api/events/1/retrigger", addr, nil); rec.Code == http.StatusTooManyRequests {
 			t.Fatalf("request %d of the route budget was limited", i+1)
 		}

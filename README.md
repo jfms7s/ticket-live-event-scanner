@@ -11,7 +11,7 @@ The API has no authentication yet, so the routes that change state are rate-limi
 - Past either budget the API answers `429` with `Retry-After` (seconds) and a JSON error.
 - **Client address:** the connection's peer, unless the peer is inside `TRUSTED_PROXY_CIDRS` (comma-separated CIDRs, e.g. `10.42.0.0/16`; default empty, trust none). From a trusted proxy the client is the nearest address in `X-Forwarded-For` that is not itself a trusted proxy, so entries a client writes to the left of it are ignored. IPv6 clients share a budget per `/64`. A value that is not a CIDR stops the process at start-up.
 - Behind an ingress with the default (no trusted proxy), every client shares the ingress's budget. Set `TRUSTED_PROXY_CIDRS` to the ingress pods' range to give each client its own.
-- The limiter remembers at most 10,000 client addresses and forgets one once its bucket has refilled (one minute idle). The budgets live in `internal/webui/api/ratelimit.go` and reset when the pod restarts.
+- The limiter remembers at most 10,000 client addresses and forgets one that has been idle long enough for its bucket to refill (a minute; the sweep runs at most once a minute). The budgets live in `internal/webui/api/ratelimit.go` and reset when the pod restarts.
 
 ## Local checks
 
