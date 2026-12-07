@@ -15,9 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/notifier/telegram"
@@ -106,6 +108,8 @@ func (p *Poller) Run(ctx context.Context) {
 
 // pass is one ProcessDue that turns a panic into an error: the poller shares
 // a process with the HTTP API, and one bad row must not take both down.
+// A sender's panic is already an error from sendRecovering; this is the last
+// resort for a panic anywhere else.
 func (p *Poller) pass(ctx context.Context) (n int, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -199,7 +203,7 @@ func (p *Poller) process(ctx context.Context, r row) {
 	}
 	attempts := r.attempts + 1
 
-	id, err := send(ctx, r.eventID)
+	id, err := sendRecovering(ctx, send, r)
 	// The outcome is written even when a shutdown has cancelled ctx: the send
 	// may have gone out, and losing the record would repeat it after restart.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -212,6 +216,56 @@ func (p *Poller) process(ctx context.Context, r row) {
 		return
 	}
 	p.recordSuccess(rctx, r, id)
+}
+
+// sendRecovering calls send and turns a panic in it into an error, so the
+// row goes through recordFailure like any failed attempt: it backs off and
+// is parked after MaxAttempts. Left to the recover in pass, it would stay
+// first in line and block every row behind it. The stack goes to the log;
+// the error, which is stored on the row, has only the panic value.
+//
+// runtime.Goexit cannot be stopped: it is logged, and the row, its attempt
+// already counted, stays due for the next start.
+func sendRecovering(ctx context.Context, send func(context.Context, int64) (string, error), r row) (id string, err error) {
+	returned := false
+	defer func() {
+		if returned {
+			return
+		}
+		// recover is never nil for a panic: panic(nil) gives a
+		// *runtime.PanicNilError. nil means runtime.Goexit.
+		v := recover()
+		if v == nil {
+			log.Printf("ERROR the %s sender called runtime.Goexit on notification %d; the poller stops", r.channel, r.id)
+			return
+		}
+		err = errors.New(panicReason(v))
+		log.Printf("ERROR the %s sender panicked on notification %d: %v\n%s", r.channel, r.id, err, debug.Stack())
+	}()
+	id, err = send(ctx, r.eventID)
+	returned = true
+	return id, err
+}
+
+// maxPanicReasonLen bounds the panic value kept in a row's error.
+const maxPanicReasonLen = 500
+
+// botToken matches a Telegram bot token, bare or as the "/bot<token>" part
+// of an API URL. Senders keep tokens out of their errors; a panic value has
+// not been through that, so it is scrubbed here.
+var botToken = regexp.MustCompile(`\d+:[A-Za-z0-9_-]{30,}`)
+
+// panicReason is the stored error for a sender that panicked with v.
+func panicReason(v any) string {
+	s := botToken.ReplaceAllString(fmt.Sprint(v), "<redacted>")
+	if len(s) > maxPanicReasonLen {
+		n := maxPanicReasonLen
+		for n > 0 && !utf8.RuneStart(s[n]) { // cut on a rune boundary
+			n--
+		}
+		s = s[:n] + "…"
+	}
+	return "sender panicked: " + s
 }
 
 func (p *Poller) warnDisabled(channel string) {
