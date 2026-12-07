@@ -5,10 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/notifier/telegram"
@@ -431,6 +435,211 @@ func TestShutdownMidSendStillRecordsTheResult(t *testing.T) {
 	f.poller(Senders{Telegram: send}).ProcessDue(context.Background())
 	if posts != 1 {
 		t.Errorf("posted %d times, want once", posts)
+	}
+}
+
+// A sender that panics on one row costs that row an attempt like any other
+// failure: it backs off, is parked after MaxAttempts, and the rows behind it
+// on both channels are still delivered.
+func TestAPanickingSenderDoesNotBlockTheQueue(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.q.EnqueueDiscovered(ctx, disc(1))
+	f.q.EnqueueDiscovered(ctx, disc(2))
+	f.db.Exec(`UPDATE events SET purchased = 1, invite_status = 'pending' WHERE id = 2`)
+	tx, _ := f.db.Begin()
+	if err := outbox.EnqueueInvite(ctx, tx, 2, f.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	tx.Commit()
+
+	var sent []int64
+	send := func(_ context.Context, d event.Discovered) (string, error) {
+		if d.EventID == 1 {
+			panic("nil map write in the formatter")
+		}
+		sent = append(sent, d.EventID)
+		return fmt.Sprintf("m%d", d.EventID), nil
+	}
+	m := &mail{}
+	p := f.poller(Senders{Telegram: send, Email: m.send})
+	for i := 0; i < outbox.MaxAttempts; i++ {
+		if _, err := p.pass(ctx); err != nil {
+			t.Fatalf("pass %d: %v", i+1, err)
+		}
+		f.clk.add(24 * time.Hour)
+	}
+
+	r := f.rows(t, 1, "telegram")[0]
+	if r.status != "failed" || r.attempts != outbox.MaxAttempts || r.next != "" {
+		t.Errorf("panicking row = %+v, want parked as failed after %d attempts", r, outbox.MaxAttempts)
+	}
+	if r.err != "sender panicked (string)" {
+		t.Errorf("error = %q, want the generic panic reason without the value", r.err)
+	}
+	if got := f.rows(t, 2, "telegram"); len(got) != 1 || got[0].status != "sent" || fmt.Sprint(sent) != "[2]" {
+		t.Errorf("later Telegram row %+v, sent %v; want it delivered once", got, sent)
+	}
+	if got := f.rows(t, 2, "email"); len(got) != 1 || got[0].status != "sent" || len(m.sent) != 1 {
+		t.Errorf("later email row %+v, sent %v; want it delivered once", got, m.sent)
+	}
+}
+
+// The stored reason of a panic is generic: it names the panic value's type,
+// never its text. A panic(nil) is a failure too.
+func TestAPanicsStoredReasonIsGeneric(t *testing.T) {
+	const token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+	for name, tc := range map[string]struct {
+		value any
+		want  string
+	}{
+		"token in a URL": {fmt.Errorf("Post %q: boom", "https://api.telegram.org/bot"+token+"/sendMessage"), "sender panicked (*errors.errorString)"},
+		"bare token":     {"token " + token + " rejected", "sender panicked (string)"},
+		"long":           {strings.Repeat("é", 2000), "sender panicked (string)"},
+		"nil":            {nil, "sender panicked (*runtime.PanicNilError)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := context.Background()
+			f.q.EnqueueDiscovered(ctx, disc(1))
+			send := func(context.Context, event.Discovered) (string, error) { panic(tc.value) }
+			if _, err := f.poller(Senders{Telegram: send}).pass(ctx); err != nil {
+				t.Fatalf("pass: %v", err)
+			}
+			r := f.rows(t, 1, "telegram")[0]
+			if r.status != "pending" || r.attempts != 1 || r.next == "" {
+				t.Fatalf("row = %+v, want a failed attempt scheduled for retry", r)
+			}
+			if r.err != tc.want {
+				t.Errorf("error = %q, want %q", r.err, tc.want)
+			}
+		})
+	}
+}
+
+// A panic value's text reaches neither the row's error nor, for an invite,
+// the event's invite_error, which the API serves.
+func TestAPanicsValueIsNotStored(t *testing.T) {
+	for name, value := range map[string]string{
+		"smtp URL":                 "dial smtp://user:secret@host:587: refused",
+		"URL-encoded bot token":    "Post https://x/?u=https%3A%2F%2Fapi.telegram.org%2Fbot123456%3AAAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw: boom",
+		"URL-encoded bare token":   "token 123456%3AAAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw rejected",
+		"lower-case encoded colon": "token 123456%3aAAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw rejected",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := context.Background()
+			f.q.EnqueueDiscovered(ctx, disc(1))
+			f.db.Exec(`UPDATE events SET purchased = 1, invite_status = 'pending' WHERE id = 1`)
+			tx, _ := f.db.Begin()
+			if err := outbox.EnqueueInvite(ctx, tx, 1, f.clk.now()); err != nil {
+				t.Fatal(err)
+			}
+			tx.Commit()
+			// The next attempt is the last: both rows are parked with the reason.
+			f.db.Exec(`UPDATE notifications SET attempts = ?`, outbox.MaxAttempts-1)
+
+			tgSend := func(context.Context, event.Discovered) (string, error) { panic(errors.New(value)) }
+			mailSend := func(context.Context, event.Purchased) (string, error) { panic(value) }
+			if _, err := f.poller(Senders{Telegram: tgSend, Email: mailSend}).pass(ctx); err != nil {
+				t.Fatalf("pass: %v", err)
+			}
+			for _, ch := range []string{"telegram", "email"} {
+				r := f.rows(t, 1, ch)[0]
+				if r.status != "failed" || !strings.HasPrefix(r.err, "sender panicked") {
+					t.Errorf("%s row = %+v, want parked with the panic reason", ch, r)
+				}
+				for _, secret := range []string{"secret", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "smtp://", "123456%3"} {
+					if strings.Contains(r.err, secret) {
+						t.Errorf("%s row error %q holds %q", ch, r.err, secret)
+					}
+				}
+			}
+			s, e := f.invite(t, 1)
+			if s != "failed" || !strings.HasPrefix(e, "sender panicked") {
+				t.Errorf("invite = %q / %q, want failed with the panic reason", s, e)
+			}
+			for _, secret := range []string{"secret", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "smtp://", "123456%3"} {
+				if strings.Contains(e, secret) {
+					t.Errorf("invite_error %q holds %q", e, secret)
+				}
+			}
+		})
+	}
+}
+
+// The log line keeps the panic value, with bot tokens (bare or URL-encoded)
+// redacted and its length bounded.
+func TestAPanicsLoggedValueIsRedactedAndBounded(t *testing.T) {
+	const secret = "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+	for name, tc := range map[string]struct {
+		value any
+		keep  string // a part of the value the log line must still show
+	}{
+		"token in a URL":     {fmt.Errorf("Post %q: boom", "https://api.telegram.org/bot123456789:"+secret+"/sendMessage"), "boom"},
+		"bare token":         {"token 123456789:" + secret + " rejected", "rejected"},
+		"URL-encoded token":  {"token 123456%3A" + secret + " rejected", "rejected"},
+		"lower-case encoded": {"token 123456%3a" + secret + " rejected", "rejected"},
+		"long":               {strings.Repeat("é", 2000), "é"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf strings.Builder
+			log.SetOutput(&buf)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			f := newFixture(t)
+			ctx := context.Background()
+			f.q.EnqueueDiscovered(ctx, disc(1))
+			send := func(context.Context, event.Discovered) (string, error) { panic(tc.value) }
+			if _, err := f.poller(Senders{Telegram: send}).pass(ctx); err != nil {
+				t.Fatalf("pass: %v", err)
+			}
+			var line string
+			for _, l := range strings.Split(buf.String(), "\n") {
+				if strings.Contains(l, "sender panicked") {
+					line = l
+					break
+				}
+			}
+			if line == "" {
+				t.Fatalf("no panic log line in %q", buf.String())
+			}
+			if strings.Contains(line, secret) {
+				t.Errorf("log line leaks the token: %q", line)
+			}
+			if !strings.Contains(line, tc.keep) {
+				t.Errorf("log line %q does not show the panic value", line)
+			}
+			if len(line) > 800 || !utf8.ValidString(line) {
+				t.Errorf("log line is %d bytes (valid UTF-8: %v), want it bounded", len(line), utf8.ValidString(line))
+			}
+		})
+	}
+}
+
+// A Telegram send that panics still counts for the pacing: it may have
+// posted before it panicked, so the next Telegram row in the pass waits.
+func TestAPanickingTelegramSendIsPaced(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.q.EnqueueDiscovered(ctx, disc(1))
+	f.q.EnqueueDiscovered(ctx, disc(2))
+	var sent []int64
+	send := func(_ context.Context, d event.Discovered) (string, error) {
+		if d.EventID == 1 {
+			panic("after the POST")
+		}
+		sent = append(sent, d.EventID)
+		return "m2", nil
+	}
+	if n, err := f.poller(Senders{Telegram: send}).pass(ctx); err != nil || n != 2 {
+		t.Fatalf("pass: processed %d, %v", n, err)
+	}
+	if fmt.Sprint(sent) != "[2]" {
+		t.Fatalf("sent %v, want the second row", sent)
+	}
+	if len(f.sleep) != 1 || f.sleep[0] != 3*time.Second {
+		t.Errorf("waits = %v, want one of 3s before the row after the panic", f.sleep)
 	}
 }
 
