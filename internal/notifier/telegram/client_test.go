@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -234,6 +235,112 @@ func TestSendTelegramMessageMalformedJSON(t *testing.T) {
 
 	if messageID != "" {
 		t.Errorf("expected empty messageID on error, got %s", messageID)
+	}
+}
+
+// A 2xx reply that cannot be read as Telegram's answer probably means the
+// message went out: the outcome is unknown, so a caller does not post it
+// again. ok=false is Telegram saying the message was not sent: a known
+// failure, safe to retry.
+func TestSendTextOutcomeOfA2xxReply(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body        string
+		wantUnknown bool
+	}{
+		"not JSON":                 {body: "<html>upstream proxy</html>", wantUnknown: true},
+		"truncated":                {body: `{"ok":true,"result":{"message_id":7`, wantUnknown: true},
+		"empty":                    {body: "", wantUnknown: true},
+		"ok=false with error code": {body: `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`, wantUnknown: false},
+		"ok=false, no error code":  {body: `{"ok":false}`, wantUnknown: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+
+			id, err := sendText(context.Background(), server.Client(), server.URL+"/botTOKEN", "chat", "hi")
+			if err == nil {
+				t.Fatalf("sendText = %q, nil; want an error", id)
+			}
+			if got := errors.Is(err, ErrDeliveryUnknown); got != tc.wantUnknown {
+				t.Errorf("errors.Is(%v, ErrDeliveryUnknown) = %v, want %v", err, got, tc.wantUnknown)
+			}
+		})
+	}
+}
+
+// A non-2xx reply is a known failure only when it is Telegram's own
+// ok=false answer below 500 (or a 429, rate limited). A 5xx, from Telegram's
+// front end or a proxy, says nothing about whether the message went out, nor
+// does a reply that is not Telegram's JSON: the outcome is unknown.
+func TestSendTextOutcomeOfANon2xxReply(t *testing.T) {
+	const okFalse = `{"ok":false,"error_code":%d,"description":"Bad Gateway"}`
+	type tc struct {
+		status      int
+		body        string
+		wantUnknown bool
+		wantLimited bool
+	}
+	cases := map[string]tc{
+		"400 ok=false":             {status: 400, body: `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`},
+		"403 ok=false":             {status: 403, body: `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked"}`},
+		"400 HTML":                 {status: 400, body: "<html>400 Bad Request</html>", wantUnknown: true},
+		"401 plain text":           {status: 401, body: "unauthorized", wantUnknown: true},
+		"404 empty":                {status: 404, body: "", wantUnknown: true},
+		"400 JSON without ok":      {status: 400, body: `{"error":"bad"}`, wantUnknown: true},
+		"429 with retry_after":     {status: 429, body: `{"ok":false,"error_code":429,"parameters":{"retry_after":7}}`, wantLimited: true},
+		"429 HTML":                 {status: 429, body: "<html>slow down</html>", wantLimited: true},
+		"200 ok=false still known": {status: 200, body: `{"ok":false,"error_code":400}`},
+	}
+	for _, status := range []int{500, 502, 503, 504} {
+		cases[fmt.Sprintf("%d HTML", status)] = tc{status: status, body: "<html><body>Bad Gateway</body></html>", wantUnknown: true}
+		cases[fmt.Sprintf("%d empty", status)] = tc{status: status, body: "", wantUnknown: true}
+		cases[fmt.Sprintf("%d JSON ok=false", status)] = tc{status: status, body: fmt.Sprintf(okFalse, status), wantUnknown: true}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+
+			id, err := sendText(context.Background(), server.Client(), server.URL+"/botSECRET-TOKEN", "chat", "hi")
+			if err == nil {
+				t.Fatalf("sendText = %q, nil; want an error", id)
+			}
+			if got := errors.Is(err, ErrDeliveryUnknown); got != tc.wantUnknown {
+				t.Errorf("errors.Is(%v, ErrDeliveryUnknown) = %v, want %v", err, got, tc.wantUnknown)
+			}
+			var rl *RateLimitedError
+			if got := errors.As(err, &rl); got != tc.wantLimited {
+				t.Errorf("errors.As(%v, *RateLimitedError) = %v, want %v", err, got, tc.wantLimited)
+			}
+			if !tc.wantLimited && tc.status != 200 && !strings.Contains(err.Error(), fmt.Sprint(tc.status)) {
+				t.Errorf("error %q does not name the status %d", err, tc.status)
+			}
+			if strings.Contains(err.Error(), "SECRET-TOKEN") {
+				t.Errorf("error %q contains the token", err)
+			}
+		})
+	}
+}
+
+// A body that echoes the request URL does not leak the token into the error.
+func TestSendTextNon2xxErrorRedactsTheToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprintf(w, "<html>upstream error for %s</html>", r.URL.Path)
+	}))
+	defer server.Close()
+
+	_, err := sendText(context.Background(), server.Client(), server.URL+"/botSECRET-TOKEN", "chat", "hi")
+	if !errors.Is(err, ErrDeliveryUnknown) {
+		t.Fatalf("err = %v, want ErrDeliveryUnknown", err)
+	}
+	if strings.Contains(err.Error(), "SECRET-TOKEN") || !strings.Contains(err.Error(), "<redacted>") {
+		t.Errorf("error %q, want the token redacted", err)
 	}
 }
 

@@ -82,15 +82,22 @@ type RunLog interface {
 // Build gathers the digest as of now from web-ui-api's events table
 // (read only) and the run log.
 func Build(ctx context.Context, db *sql.DB, log RunLog, now time.Time) (Digest, error) {
+	return build(ctx, db, log, now, now)
+}
+
+// build gathers the digest as of now for the ISO week (Lisbon) that holds
+// week: the week names the message and its digests row, now decides what
+// it lists.
+func build(ctx context.Context, db *sql.DB, log RunLog, now, week time.Time) (Digest, error) {
 	now = now.In(lisbon)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, lisbon)
-	weekday := (int(today.Weekday()) + 6) % 7 // Monday 0 .. Sunday 6
+	today := midnight(now)
+	day := midnight(week.In(lisbon))
+	weekday := (int(day.Weekday()) + 6) % 7 // Monday 0 .. Sunday 6
 	d := Digest{
-		WeekStart: today.AddDate(0, 0, -weekday),
-		WeekEnd:   today.AddDate(0, 0, 6-weekday),
+		WeekStart: day.AddDate(0, 0, -weekday),
+		WeekEnd:   day.AddDate(0, 0, 6-weekday),
+		Week:      weekKey(week),
 	}
-	year, week := now.ISOWeek()
-	d.Week = fmt.Sprintf("%d-W%02d", year, week)
 
 	if err := d.addEvents(ctx, db, today, now); err != nil {
 		return Digest{}, err
@@ -99,6 +106,18 @@ func Build(ctx context.Context, db *sql.DB, log RunLog, now time.Time) (Digest, 
 		return Digest{}, err
 	}
 	return d, nil
+}
+
+// weekKey is the digests key of the ISO week (Lisbon) that holds t, e.g.
+// "2026-W45". Keys sort in week order.
+func weekKey(t time.Time) string {
+	year, week := t.In(lisbon).ISOWeek()
+	return fmt.Sprintf("%d-W%02d", year, week)
+}
+
+// midnight is the start of t's day in t's location.
+func midnight(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 }
 
 func (d *Digest) addEvents(ctx context.Context, db *sql.DB, today, now time.Time) error {
