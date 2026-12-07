@@ -1,9 +1,10 @@
 name: Build and push images
 
-# Release model: images are built and pushed only for `v*` tags. A manual
-# run (workflow_dispatch) pushes the tag name when started from a tag ref,
-# and only the commit SHA when started from a branch. There is no "latest" tag:
-# deployments pin a release tag.
+# Release model: images are built and pushed only for `v*` tags on a commit
+# that is on main. A manual run (workflow_dispatch) is allowed only from main
+# and pushes the commit SHA. There is no "latest" tag: deployments pin a
+# release tag. The gate job (.github/scripts/release-gate.sh) enforces both
+# rules before the tests or the build start.
 on:
   push:
     tags: ["v*"]
@@ -14,11 +15,30 @@ permissions:
   packages: write
 
 jobs:
+  gate:
+    name: release gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the commit is on main
+        env:
+          GATE_EVENT: ${{ github.event_name }}
+          GATE_REF: ${{ github.ref }}
+          GATE_SHA: ${{ github.sha }}
+        run: .github/scripts/release-gate.sh
+
   test:
+    needs: gate
     uses: ./.github/workflows/test.yml
 
   build-push:
-    needs: test
+    needs: [gate, test]
     strategy:
       matrix:
         include:
