@@ -18,7 +18,10 @@ type Config struct {
 	// SQLite file (a fresh install). Otherwise that start is refused (see
 	// store.Options.AllowEmpty).
 	DatabaseAllowEmpty bool
-	ListenAddr         string
+	// BackupDir is BACKUP_DIR, where a copy of the database is written
+	// once a day (see package backup). Empty (the default) turns backups off.
+	BackupDir  string
+	ListenAddr string
 	// CORSOrigin is the dashboard origin allowed to call the API; empty
 	// (the default) sends no CORS headers.
 	CORSOrigin string
@@ -38,6 +41,7 @@ func Load() Config {
 	return Config{
 		DatabasePath:       envconfig.Required("DATABASE_PATH"),
 		DatabaseAllowEmpty: envconfig.Bool("DATABASE_ALLOW_EMPTY"),
+		BackupDir:          envconfig.String("BACKUP_DIR", ""),
 		ListenAddr:         envconfig.String("LISTEN_ADDR", ":8080"),
 		CORSOrigin:         envconfig.String("CORS_ORIGIN", ""),
 		TrustedProxies:     trusted,

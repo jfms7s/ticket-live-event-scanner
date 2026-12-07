@@ -21,6 +21,31 @@ Every enabled watch costs a hub fetch plus a detail fetch per new session each h
 - **At most 20 enabled watches** (`maxEnabledWatches` in `internal/webui/api/watches_handlers.go`). Past it, `POST /api/watches` and a `PATCH /api/watches/{slug}` that re-enables a watch answer `409` with `{"error": "at most 20 hub pages can be watched at once: disable one first"}`, and the dashboard shows that message. It is a 409, not the rate limit's 429: waiting does not lift it, disabling a watch does. Disabled watches do not count, renaming never does, and the count and the insert or update share one SQLite transaction, so concurrent requests cannot pass the cap. Hubs seeded from `TICKETLINE_HUB_PAGES` are not refused, and an install already past the cap keeps its watches: only adding or re-enabling one is refused until enough are disabled.
 - **At most three minutes per hub, and no more than its share of the run** (`hubTimeout`, `hubBudgetFloor` and `hubBudget` in `internal/scraper/discovery/`). The run has 15 minutes, which 20 hubs at three minutes each would overrun, so as each hub starts it gets the run's remaining time split evenly over the hubs still to scrape, capped at three minutes and never under 30 seconds (the run's own deadline still applies). With 20 hubs that is 45 seconds each if every hub hangs, and a hub that finishes early leaves its unused time to the ones after it, so slow hubs at the front of the list cannot starve the rest. A hub that runs past its budget is abandoned, logged and recorded in the run log as a failed hub with the budget it had (`hub page <id> timed out after 45s`), and the run goes on to the next one. A hub stopped because the whole run ended is not labelled a hub timeout.
 
+## Database backup
+
+All the app's state is the one SQLite file at `DATABASE_PATH`. Losing it, or going back to an old copy, loses the rows that say which sessions were already announced, and the shared Telegram channel gets them again.
+
+- **Off unless `BACKUP_DIR` is set.** It must be an absolute path; the directory is created (mode 0700) if need be. A `BACKUP_DIR` that is not an absolute path, or holds a NUL byte, is logged as an `ERROR` at start-up and backups stay off; the rest of the app runs.
+- **When:** every day at 03:30 UTC, between two hourly scrapes, and at start-up when the newest backup is more than a day old or there is none. A pod that never lives until 03:30 is still backed up, and one that restarts often does not push the older copies out. `--scrape-once` and `--digest-once` never back up.
+- **How:** `VACUUM INTO` writes one consistent snapshot to `<name>-<UTC time>.db.tmp` (mode 0600), which is synced and then renamed to `<name>-<UTC time>.db`, where `<name>` is the database file's name without its extension: `/data/ticket-scanner.db` gives `ticket-scanner-20261207T033000Z.db`. The path is a bound SQL parameter, never part of the SQL text. The database is in WAL mode, so the copy is a reader and the API and the scraper go on writing while it runs.
+- **Kept:** the newest 7 (`Keep` in `internal/backup/backup.go`). A run deletes only older files named exactly `<name>-<UTC time>.db`; anything else in the directory is left alone. A `.tmp` file left by a run that died is removed at the next run, and a run that fails removes its own.
+- **Failures** (directory missing or not writable, disk full) are logged as `ERROR backup failed after …` and tried again the next day; they never stop the app or the other schedulers.
+- **Health:** `/metrics` serves `ticket_scanner_last_backup_timestamp_seconds`, the time in the newest backup's name. It is absent when backups are off or none exists yet, so alert on it being absent or more than two days old.
+- **Put `BACKUP_DIR` on a different volume.** A copy on the volume that holds `DATABASE_PATH` covers a corrupted file or a bad write, not losing the volume, and it fills the same disk. The production Helm chart lives in a separate repo and does not mount a backup volume or set `BACKUP_DIR` yet: that needs a second volume (or an NFS path) mounted at `BACKUP_DIR` and the variable set.
+
+## Restoring a backup
+
+1. **Stop the app,** so nothing has the database open: `kubectl -n ticket-scanner scale deployment/web-ui-api --replicas=0` (or the production chart's equivalent), and wait for the pod to go.
+2. **Copy the backup back** over `DATABASE_PATH` from a pod or job that mounts both volumes, e.g. `cp /backups/ticket-scanner-20261207T033000Z.db /data/ticket-scanner.db`. Move the current file aside first if you may want it.
+3. **Delete the `-wal` and `-shm` files** beside it (`/data/ticket-scanner.db-wal`, `/data/ticket-scanner.db-shm`). They belong to the database you replaced, and SQLite would apply that write-ahead log to the restored file.
+4. **Start the app** again (`--replicas=1`). The restored file is not empty, so `DATABASE_ALLOW_EMPTY` is not needed.
+
+Everything that happened after the backup was taken is lost, and some of it is sent again:
+
+- **Sessions first found after the backup are announced again.** The first scrape after the restart does not find them in the database and treats those still listed on ticketline.pt as new, so the shared channel gets each one a second time. With daily backups that is at most a day's worth.
+- **Notifications still queued or retrying when the backup was taken are sent again,** even those delivered since (Telegram messages and calendar-invite emails).
+- **Changes made in the dashboard since the backup are undone:** watches added, disabled or renamed, events ticked as purchased or deleted.
+
 ## Local checks
 
 These are the commands `.github/workflows/test.yml` runs, from the repo root.
