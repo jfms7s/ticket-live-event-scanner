@@ -80,6 +80,15 @@ spec:
         #   value: "true"
         - name: LISTEN_ADDR
           value: ":8080"
+        # The proxies whose X-Forwarded-For the rate limit on the mutating routes
+        # believes. Every request reaches this pod from the Traefik ingress, which
+        # k3s runs as a pod in kube-system on the cluster's pod network (k3s
+        # default 10.42.0.0/16; change this if the cluster uses another
+        # --cluster-cidr). Without it every client shares Traefik's one budget.
+        # Any pod in the range may name a client, which is fine here: only pods
+        # in this namespace and kube-system can reach this one (networkpolicy.yaml).
+        - name: TRUSTED_PROXY_CIDRS
+          value: "10.42.0.0/16"
         # The scraper and the weekly digest run in this process (formerly the
         # scraper CronJobs): a scrape at start-up and then every hour, the digest
         # on Sunday 19:00 Lisbon. SCRAPER_ENABLED=false turns both off. Run one by

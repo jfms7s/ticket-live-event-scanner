@@ -3,6 +3,7 @@ package config
 import (
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -32,6 +33,19 @@ func TestParseCIDRsRejectsNonCIDRs(t *testing.T) {
 	for _, raw := range []string{"10.0.0.1", "10.0.0.0/33", "proxy", "10.0.0.0/8,nope"} {
 		if _, err := ParseCIDRs(raw); err == nil {
 			t.Errorf("ParseCIDRs(%q) accepted it", raw)
+		}
+	}
+}
+
+func TestParseCIDRsRejectsTrustingEveryAddress(t *testing.T) {
+	for _, raw := range []string{"0.0.0.0/0", "::/0", "10.42.0.0/16, 0.0.0.0/0", "1.2.3.4/0"} {
+		_, err := ParseCIDRs(raw)
+		if err == nil {
+			t.Errorf("ParseCIDRs(%q) accepted it", raw)
+			continue
+		}
+		if !strings.Contains(err.Error(), "every address") {
+			t.Errorf("ParseCIDRs(%q) error = %q, want it to say it trusts every address", raw, err)
 		}
 	}
 }

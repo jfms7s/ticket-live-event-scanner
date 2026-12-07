@@ -118,6 +118,9 @@ func main() {
 	// No authentication yet: keep any one client from flooding the routes
 	// that send messages and emails or add scrape load.
 	app.SetRateLimiter(api.NewRateLimiter(cfg.TrustedProxies))
+	if len(cfg.TrustedProxies) == 0 {
+		log.Println("WARNING: TRUSTED_PROXY_CIDRS is empty, so the rate limit keys clients by the connection's peer: behind a proxy or ingress all clients share one budget; set it to the proxy's range (e.g. the k3s pod range 10.42.0.0/16)")
+	}
 	if cfg.CORSOrigin == "*" {
 		log.Println("WARNING: CORS_ORIGIN=* lets any website call mutating endpoints; set it to the dashboard origin")
 	}

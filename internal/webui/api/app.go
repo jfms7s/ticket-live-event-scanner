@@ -55,11 +55,12 @@ func (app *App) SetNotifierStatus(enabled map[string]bool) { app.notifiers = ena
 // mutating routes are not limited.
 func (app *App) SetRateLimiter(l *RateLimiter) { app.limiter = l }
 
-// mutating wraps the handler of the mutating route pattern with the rate
-// limit, if one is set.
-func (app *App) mutating(pattern string, h http.HandlerFunc) http.Handler {
+// mutating wraps the handler of a mutating route with the rate limit, if
+// one is set. route names the per-route budget shared by every client, or
+// is empty for none (see RateLimiter.Limit).
+func (app *App) mutating(route string, h http.HandlerFunc) http.Handler {
 	if app.limiter == nil {
 		return h
 	}
-	return app.limiter.Limit(pattern, h)
+	return app.limiter.Limit(route, h)
 }
