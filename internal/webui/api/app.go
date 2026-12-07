@@ -26,6 +26,8 @@ type App struct {
 	static http.Handler
 	// notifiers says which delivery channels are enabled; see SetNotifierStatus.
 	notifiers map[string]bool
+	// limiter limits the mutating routes; see SetRateLimiter.
+	limiter *RateLimiter
 }
 
 // NewApp constructs an App over the database. nudge, when set, is called
@@ -47,3 +49,18 @@ func (app *App) SetStatic(h http.Handler) { app.static = h }
 // enabled, for /metrics. A channel with incomplete configuration is
 // disabled rather than stopping the process, so its absence must be visible.
 func (app *App) SetNotifierStatus(enabled map[string]bool) { app.notifiers = enabled }
+
+// SetRateLimiter sets the limiter for the mutating routes (POST, PATCH,
+// DELETE); reads are never limited. Call it before NewMux. Without one the
+// mutating routes are not limited.
+func (app *App) SetRateLimiter(l *RateLimiter) { app.limiter = l }
+
+// mutating wraps the handler of a mutating route with the rate limit, if
+// one is set. route names the per-route budget shared by every client, or
+// is empty for none (see RateLimiter.Limit).
+func (app *App) mutating(route string, h http.HandlerFunc) http.Handler {
+	if app.limiter == nil {
+		return h
+	}
+	return app.limiter.Limit(route, h)
+}
