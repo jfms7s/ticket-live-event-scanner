@@ -221,8 +221,9 @@ func (p *Poller) process(ctx context.Context, r row) {
 // sendRecovering calls send and turns a panic in it into an error, so the
 // row goes through recordFailure like any failed attempt: it backs off and
 // is parked after MaxAttempts. Left to the recover in pass, it would stay
-// first in line and block every row behind it. The stack goes to the log;
-// the error, which is stored on the row, has only the panic value.
+// first in line and block every row behind it. The panic value and the stack
+// go to the log; the error, which is stored on the row and for an invite
+// served by the API, names only the value's type.
 //
 // runtime.Goexit cannot be stopped: it is logged, and the row, its attempt
 // already counted, stays due for the next start.
@@ -240,32 +241,40 @@ func sendRecovering(ctx context.Context, send func(context.Context, int64) (stri
 			return
 		}
 		err = errors.New(panicReason(v))
-		log.Printf("ERROR the %s sender panicked on notification %d: %v\n%s", r.channel, r.id, err, debug.Stack())
+		log.Printf("ERROR the %s sender panicked on notification %d: %s\n%s", r.channel, r.id, panicLogValue(v), debug.Stack())
 	}()
 	id, err = send(ctx, r.eventID)
 	returned = true
 	return id, err
 }
 
-// maxPanicReasonLen bounds the panic value kept in a row's error.
-const maxPanicReasonLen = 500
-
-// botToken matches a Telegram bot token, bare or as the "/bot<token>" part
-// of an API URL. Senders keep tokens out of their errors; a panic value has
-// not been through that, so it is scrubbed here.
-var botToken = regexp.MustCompile(`\d+:[A-Za-z0-9_-]{30,}`)
-
-// panicReason is the stored error for a sender that panicked with v.
+// panicReason is the stored error for a sender that panicked with v. The
+// value's text could hold anything (an SMTP URL with its password, a token),
+// and an invite's error is served by the API, so only the type is kept.
 func panicReason(v any) string {
+	return fmt.Sprintf("sender panicked (%T)", v)
+}
+
+// maxPanicLogLen bounds the panic value written to the log.
+const maxPanicLogLen = 500
+
+// botToken matches a Telegram bot token, bare, as the "/bot<token>" part of
+// an API URL, or URL-encoded ("%3A" for the colon). Senders keep tokens out
+// of their errors; a panic value has not been through that, so it is
+// scrubbed before it is logged.
+var botToken = regexp.MustCompile(`\d+(?::|%3[Aa])[A-Za-z0-9_-]{30,}`)
+
+// panicLogValue is v as logged: bot tokens redacted, length bounded.
+func panicLogValue(v any) string {
 	s := botToken.ReplaceAllString(fmt.Sprint(v), "<redacted>")
-	if len(s) > maxPanicReasonLen {
-		n := maxPanicReasonLen
+	if len(s) > maxPanicLogLen {
+		n := maxPanicLogLen
 		for n > 0 && !utf8.RuneStart(s[n]) { // cut on a rune boundary
 			n--
 		}
 		s = s[:n] + "…"
 	}
-	return "sender panicked: " + s
+	return s
 }
 
 func (p *Poller) warnDisabled(channel string) {
@@ -291,9 +300,10 @@ func (p *Poller) sender(channel string) (func(ctx context.Context, eventID int64
 			if err := p.paceTelegram(ctx); err != nil {
 				return "", err
 			}
-			id, err := p.Senders.Telegram(ctx, *d)
-			p.lastTelegram = p.Now()
-			return id, err
+			// Deferred so that a panic counts too: the sender may have
+			// posted before it panicked.
+			defer func() { p.lastTelegram = p.Now() }()
+			return p.Senders.Telegram(ctx, *d)
 		}, true
 	case outbox.ChannelEmail:
 		if p.Senders.Email == nil {
