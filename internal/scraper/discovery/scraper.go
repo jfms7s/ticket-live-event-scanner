@@ -19,12 +19,18 @@ const baseURL = "https://www.ticketline.pt"
 // httpTimeout bounds each individual page fetch.
 const httpTimeout = 15 * time.Second
 
-// hubTimeout bounds one hub page and its sessions' detail pages, so a slow or
-// hanging hub cannot use up the run (job.ScrapeTimeout, 15 minutes) and the
-// hubs after it still run. It is fixed rather than a share of the run: a
-// hub's first run fetches a detail page per session, each after the request
-// delay, and three minutes leaves room for about a hundred of them.
+// hubTimeout is the most one hub page and its sessions' detail pages may
+// take: a hub's first run fetches a detail page per session, each after the
+// request delay, and three minutes leaves room for about a hundred of them.
+// A hub gets less when the run (job.ScrapeTimeout, 15 minutes) has less left
+// per hub still to scrape (see hubBudget), so slow or hanging hubs at the
+// front cannot use up the run and the hubs after them still run.
 const hubTimeout = 3 * time.Minute
+
+// hubBudgetFloor is the least time a hub is given, so one is never started
+// with a budget too short to fetch anything. The run's own deadline still
+// applies on top of it.
+const hubBudgetFloor = 30 * time.Second
 
 // Stats tracks counters for a single discovery run.
 type Stats struct {
@@ -76,8 +82,10 @@ type Scraper struct {
 	skipIDs  map[int64]bool
 	// now is the clock "future session" is counted against.
 	now func() time.Time
-	// hubTimeout bounds each hub (see the constant); tests shorten it.
+	// hubTimeout and hubFloor bound each hub's budget (see the constants
+	// and hubBudget); tests shorten them.
 	hubTimeout time.Duration
+	hubFloor   time.Duration
 	Stats      Stats
 }
 
@@ -102,5 +110,6 @@ func newScraper(cfg config.Config, site string, db *sql.DB, q enqueuer) *Scraper
 		skipIDs:    make(map[int64]bool),
 		now:        time.Now,
 		hubTimeout: hubTimeout,
+		hubFloor:   hubBudgetFloor,
 	}
 }
