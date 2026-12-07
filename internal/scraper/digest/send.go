@@ -25,7 +25,12 @@ type Sender func(ctx context.Context, text string) (string, error)
 // channel is worse than a missed weekly summary. Any other failure is
 // returned, for the caller to retry.
 func Send(ctx context.Context, db *sql.DB, runLog RunLog, send Sender, now time.Time) error {
-	d, err := Build(ctx, db, runLog, now)
+	return sendWeek(ctx, db, runLog, send, now, now)
+}
+
+// sendWeek is Send for the ISO week that holds week, built as of now.
+func sendWeek(ctx context.Context, db *sql.DB, runLog RunLog, send Sender, now, week time.Time) error {
+	d, err := build(ctx, db, runLog, now, week)
 	if err != nil {
 		return fmt.Errorf("build digest: %w", err)
 	}

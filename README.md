@@ -2,6 +2,18 @@
 
 Watches ticketline.pt for new events and posts each one to a Telegram chat, tracks whether the notification was delivered, and serves a small web dashboard with a manual retry. It is one Go service, `cmd/web-ui-api`, with no message broker: a long-running process that scrapes ticketline.pt every hour and sends the weekly digest on Sunday evening (unless `DIGEST_ENABLED=false`), queues a notification for each new session and delivers them (Telegram messages and calendar-invite emails, with retries; a channel without its credentials is disabled, not fatal), serves the API and the dashboard, and keeps all state in a SQLite file (WAL) on a volume, plus a React frontend in `web/frontend`, built into the `web-ui-api` binary (`go:embed`) and served by it at `/`, same origin as `/api`. Images are built and pushed to GHCR when a `v*` tag is pushed (or the workflow is run by hand from `main`, which pushes `:<sha>`), and only after the checks below pass. Tag a commit that is already on `main`: the workflow's first job (`.github/scripts/release-gate.sh`) refuses a tag on any other commit, and a manual run from any other branch or a tag, before anything is built.
 
+## Weekly digest and its catch-up
+
+The digest goes to the shared Telegram channel once per digest week, at Sunday 19:00 Europe/Lisbon (the wall-clock time is kept across daylight saving changes). The `digests` table holds one row per week sent, keyed by ISO week (`2026-W45`, Monday to Sunday in Lisbon).
+
+- **When it is checked:** at start-up and at the top of every hour, by one goroutine (`digest.SendIfDue`, via `job.DigestIfDue`). The 19:00 tick on Sunday is the scheduled send.
+- **The digest week** at any moment is the ISO week of the latest Sunday 19:00 Lisbon. A digest is due when the table has no row for that week or a later one.
+- **Catch-up window:** a Sunday missed because the pod was down or restarting is sent at the next start or hourly tick, until the next Sunday 19:00, when that week's digest is due instead. The late message is headed with the missed week (`week of 2 – 8 Nov`) and lists what is upcoming as of when it is sent. Only the latest missed week is ever sent; older ones are dropped.
+- **First deployment:** an install with no row at all sends no catch-up for a week that is already over. It sends only on a Sunday evening itself (19:00 to midnight); started on a Wednesday, its first digest is the next Sunday's.
+- **Failures:** a failed post records nothing, so it is tried up to three times 30 seconds apart and then again at each later tick. A post whose outcome is unknown (the request may have reached Telegram) is recorded as sent and not posted again.
+- **`--digest-once`** posts the digest of the ISO week it runs in and takes that week's slot: neither a catch-up for the week before nor that Sunday's digest is sent afterwards.
+- `DIGEST_ENABLED=false` turns all of this off; with the Telegram channel disabled nothing is sent.
+
 ## Rate limit on mutating routes
 
 The API has no authentication yet, so the routes that change state are rate-limited in memory: `POST /api/events/{id}/retrigger`, `PATCH /api/events/{id}/purchased`, `DELETE /api/events/{id}`, `POST /api/watches` and `PATCH /api/watches/{slug}`. Reads (`GET`) are never limited.

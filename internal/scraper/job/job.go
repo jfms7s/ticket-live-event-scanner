@@ -113,3 +113,14 @@ func Digest(ctx context.Context, d Deps) error {
 	}
 	return digest.Send(ctx, d.DB, runs.NewReader(runs.SQLStore{DB: d.DB}), d.SendDigest, time.Now())
 }
+
+// DigestIfDue posts the digest if one is due now (see digest.SendIfDue):
+// from Sunday 19:00 Lisbon until it is sent, so a Sunday missed while the
+// process was down is caught up at the next start or hourly tick. With the
+// Telegram channel disabled it does nothing; start-up already logged that.
+func DigestIfDue(ctx context.Context, d Deps) error {
+	if d.SendDigest == nil {
+		return nil
+	}
+	return digest.SendIfDue(ctx, d.DB, runs.NewReader(runs.SQLStore{DB: d.DB}), d.SendDigest, time.Now())
+}
