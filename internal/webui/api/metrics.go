@@ -37,6 +37,7 @@ func (app *App) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	var b bytes.Buffer
 	writeNotifierMetrics(&b, app.notifiers)
 	writeRunMetrics(&b, up, sum.Latest)
+	writeBackupMetrics(&b, app.backups)
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	if _, err := w.Write(b.Bytes()); err != nil {
 		log.Printf("Error writing /metrics: %v", err)
@@ -105,6 +106,20 @@ func writeRunMetrics(b *bytes.Buffer, up bool, latest []runs.HubStatus) {
 			}
 		}
 	}
+}
+
+// writeBackupMetrics renders when the newest database backup was taken.
+// With backups off, or none taken yet, there is no series.
+func writeBackupMetrics(b *bytes.Buffer, backups Backups) {
+	if backups == nil {
+		return
+	}
+	at, ok := backups.Latest()
+	if !ok {
+		return
+	}
+	gauge(b, "ticket_scanner_last_backup_timestamp_seconds", "When the newest database backup in BACKUP_DIR was taken (Unix seconds; absent when backups are off or none exists).")
+	fmt.Fprintf(b, "ticket_scanner_last_backup_timestamp_seconds %s\n", unixSeconds(at))
 }
 
 func gauge(b *bytes.Buffer, name, help string) {

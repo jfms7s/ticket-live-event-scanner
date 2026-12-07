@@ -32,6 +32,18 @@ func Hourly() Next {
 	return func(t time.Time) time.Time { return t.Truncate(time.Hour).Add(time.Hour) }
 }
 
+// DailyAt fires once a day at hour:minute in loc.
+func DailyAt(loc *time.Location, hour, minute int) Next {
+	return func(t time.Time) time.Time {
+		lt := t.In(loc)
+		at := time.Date(lt.Year(), lt.Month(), lt.Day(), hour, minute, 0, 0, loc)
+		if !at.After(t) {
+			at = time.Date(lt.Year(), lt.Month(), lt.Day()+1, hour, minute, 0, 0, loc)
+		}
+		return at
+	}
+}
+
 // WeeklyAt fires once a week, on day at hour:minute in loc (Sunday 19:00
 // Europe/Lisbon is WeeklyAt(lisbon, time.Sunday, 19, 0)). The wall-clock
 // time is kept across daylight saving changes.

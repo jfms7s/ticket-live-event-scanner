@@ -106,6 +106,42 @@ func TestMetricsReportWhichNotifiersAreEnabled(t *testing.T) {
 	}
 }
 
+type fakeBackups struct {
+	at time.Time
+	ok bool
+}
+
+func (f fakeBackups) Latest() (time.Time, bool) { return f.at, f.ok }
+
+func TestMetricsReportTheLastBackup(t *testing.T) {
+	at := time.Date(2026, 12, 7, 3, 30, 0, 0, time.UTC)
+	app := &App{}
+	app.SetBackups(fakeBackups{at: at, ok: true})
+	_, body := getMetrics(t, app)
+	for _, want := range []string{
+		"# TYPE ticket_scanner_last_backup_timestamp_seconds gauge\n",
+		fmt.Sprintf("ticket_scanner_last_backup_timestamp_seconds %d.000\n", at.Unix()),
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics lack %q:\n%s", want, body)
+		}
+	}
+}
+
+// Backups off, or none taken yet: no series, so an alert sees "absent"
+// rather than a zero timestamp.
+func TestMetricsOmitTheLastBackupWithoutOne(t *testing.T) {
+	for name, app := range map[string]*App{"off": {}, "none yet": {}} {
+		if name == "none yet" {
+			app.SetBackups(fakeBackups{})
+		}
+		_, body := getMetrics(t, app)
+		if strings.Contains(body, "last_backup") {
+			t.Errorf("%s: metrics carry a backup series:\n%s", name, body)
+		}
+	}
+}
+
 func TestMetricsOmitNotifiersWhenNoneAreReported(t *testing.T) {
 	_, body := getMetrics(t, &App{})
 	if strings.Contains(body, "notifier_enabled") {

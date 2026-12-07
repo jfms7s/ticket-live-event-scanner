@@ -31,6 +31,7 @@ import (
 	// The image has no zone database; the digest runs on Lisbon time.
 	_ "time/tzdata"
 
+	"github.com/jfms7s/ticket-live-event-scanner/internal/backup"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/deliver"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/notifier/channels"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
@@ -110,9 +111,14 @@ func main() {
 	// The scraper and the weekly digest, formerly two CronJobs.
 	queue := &outbox.Queue{DB: db, Nudge: poller.Nudge}
 	schedulersDone := startSchedulers(ctx, db, queue, ch.Digest, runs.NewReader(runLog))
+	// The daily database backup, when BACKUP_DIR is set.
+	backupDone, backups := backup.Start(ctx, db, cfg.BackupDir, cfg.DatabasePath)
 
 	// Setup HTTP server
 	app := api.NewApp(db, poller.Nudge)
+	if backups != nil {
+		app.SetBackups(backups)
+	}
 	app.SetNotifierStatus(ch.Enabled)
 	app.SetRuns(runs.NewReader(runLog))
 	// No authentication yet: keep any one client from flooding the routes
@@ -174,7 +180,7 @@ func main() {
 		background.Wait()
 		close(pollerDone)
 	}()
-	if shutdown.WaitOrTimeout(allDone(pollerDone, schedulersDone), backgroundStopTimeout) {
+	if shutdown.WaitOrTimeout(allDone(pollerDone, schedulersDone, backupDone), backgroundStopTimeout) {
 		log.Println("Stopped; closing the database")
 	} else {
 		log.Printf("Still busy after %v; closing the database anyway", backgroundStopTimeout)

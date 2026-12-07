@@ -55,6 +55,21 @@ func TestWeeklyAtIsSundayEveningInLisbon(t *testing.T) {
 	}
 }
 
+func TestDailyAtFiresOnceADay(t *testing.T) {
+	next := DailyAt(time.UTC, 3, 30)
+	for in, want := range map[time.Time]time.Time{
+		utc(2026, 11, 4, 2, 0):   utc(2026, 11, 4, 3, 30),
+		utc(2026, 11, 4, 3, 29):  utc(2026, 11, 4, 3, 30),
+		utc(2026, 11, 4, 3, 30):  utc(2026, 11, 5, 3, 30), // on the tick: tomorrow
+		utc(2026, 11, 4, 23, 59): utc(2026, 11, 5, 3, 30),
+		utc(2026, 12, 31, 4, 0):  utc(2027, 1, 1, 3, 30),
+	} {
+		if got := next(in); !got.Equal(want) {
+			t.Errorf("DailyAt(UTC, 3, 30)(%v) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 // The wall-clock time holds across the clock change: Lisbon goes from UTC+1
 // to UTC on Sunday 2026-10-25 at 01:00 UTC, so the Sunday 19:00 ticks on the
 // 18th and the 25th are 169 hours apart.

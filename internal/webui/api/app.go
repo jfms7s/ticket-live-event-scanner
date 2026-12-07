@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/runs"
@@ -14,6 +15,12 @@ import (
 // RunsReader reads the scraper's run log (see package runs).
 type RunsReader interface {
 	Summary(ctx context.Context, limit int) (runs.Summary, error)
+}
+
+// Backups says when the newest database backup was taken (see package
+// backup); false when there is none.
+type Backups interface {
+	Latest() (time.Time, bool)
 }
 
 // App holds dependencies for HTTP handlers.
@@ -28,6 +35,8 @@ type App struct {
 	notifiers map[string]bool
 	// limiter limits the mutating routes; see SetRateLimiter.
 	limiter *RateLimiter
+	// backups reports the newest database backup; see SetBackups.
+	backups Backups
 }
 
 // NewApp constructs an App over the database. nudge, when set, is called
@@ -49,6 +58,10 @@ func (app *App) SetStatic(h http.Handler) { app.static = h }
 // enabled, for /metrics. A channel with incomplete configuration is
 // disabled rather than stopping the process, so its absence must be visible.
 func (app *App) SetNotifierStatus(enabled map[string]bool) { app.notifiers = enabled }
+
+// SetBackups sets where /metrics reads the newest database backup's time.
+// Without one (backups off) the series is absent.
+func (app *App) SetBackups(b Backups) { app.backups = b }
 
 // SetRateLimiter sets the limiter for the mutating routes (POST, PATCH,
 // DELETE); reads are never limited. Call it before NewMux. Without one the
