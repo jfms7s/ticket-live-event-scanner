@@ -2,6 +2,17 @@
 
 Watches ticketline.pt for new events and posts each one to a Telegram chat, tracks whether the notification was delivered, and serves a small web dashboard with a manual retry. It is one Go service, `cmd/web-ui-api`, with no message broker: a long-running process that scrapes ticketline.pt every hour and sends the weekly digest on Sunday evening (unless `DIGEST_ENABLED=false`), queues a notification for each new session and delivers them (Telegram messages and calendar-invite emails, with retries; a channel without its credentials is disabled, not fatal), serves the API and the dashboard, and keeps all state in a SQLite file (WAL) on a volume, plus a React frontend in `web/frontend`, built into the `web-ui-api` binary (`go:embed`) and served by it at `/`, same origin as `/api`. Images are built and pushed to GHCR when a `v*` tag is pushed (or the workflow is run by hand), and only after the checks below pass.
 
+## Rate limit on mutating routes
+
+The API has no authentication yet, so the routes that change state are rate-limited in memory: `POST /api/events/{id}/retrigger`, `PATCH /api/events/{id}/purchased`, `DELETE /api/events/{id}`, `POST /api/watches` and `PATCH /api/watches/{slug}`. Reads (`GET`) are never limited.
+
+- **Per client:** 30 requests at once, refilled at 30 per minute, shared by all mutating routes. The dashboard sends one request per click, so this only bites a script.
+- **Per route:** 60 at once, refilled at 60 per minute, shared by every client. It still bites when every request seems to come from one proxy address.
+- Past either budget the API answers `429` with `Retry-After` (seconds) and a JSON error.
+- **Client address:** the connection's peer, unless the peer is inside `TRUSTED_PROXY_CIDRS` (comma-separated CIDRs, e.g. `10.42.0.0/16`; default empty, trust none). From a trusted proxy the client is the nearest address in `X-Forwarded-For` that is not itself a trusted proxy, so entries a client writes to the left of it are ignored. IPv6 clients share a budget per `/64`. A value that is not a CIDR stops the process at start-up.
+- Behind an ingress with the default (no trusted proxy), every client shares the ingress's budget. Set `TRUSTED_PROXY_CIDRS` to the ingress pods' range to give each client its own.
+- The limiter remembers at most 10,000 client addresses and forgets one once its bucket has refilled (one minute idle). The budgets live in `internal/webui/api/ratelimit.go` and reset when the pod restarts.
+
 ## Local checks
 
 These are the commands `.github/workflows/test.yml` runs, from the repo root.

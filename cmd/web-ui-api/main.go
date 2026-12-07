@@ -115,6 +115,9 @@ func main() {
 	app := api.NewApp(db, poller.Nudge)
 	app.SetNotifierStatus(ch.Enabled)
 	app.SetRuns(runs.NewReader(runLog))
+	// No authentication yet: keep any one client from flooding the routes
+	// that send messages and emails or add scrape load.
+	app.SetRateLimiter(api.NewRateLimiter(cfg.TrustedProxies))
 	if cfg.CORSOrigin == "*" {
 		log.Println("WARNING: CORS_ORIGIN=* lets any website call mutating endpoints; set it to the dashboard origin")
 	}
