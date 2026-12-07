@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -349,6 +351,76 @@ func TestRetryAroundSendIfDue(t *testing.T) {
 				t.Errorf("digests = %s, want %s", got, tc.wantWeeks)
 			}
 		})
+	}
+}
+
+// gatewayErrors answers every request with a 502 from a proxy, standing in
+// for the network under the real Telegram client; nothing leaves the test.
+type gatewayErrors struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (g *gatewayErrors) RoundTrip(r *http.Request) (*http.Response, error) {
+	g.mu.Lock()
+	g.calls++
+	g.mu.Unlock()
+	if r.Body != nil {
+		r.Body.Close()
+	}
+	return &http.Response{
+		StatusCode: http.StatusBadGateway,
+		Header:     http.Header{"Content-Type": {"text/html"}},
+		Body:       io.NopCloser(strings.NewReader("<html><body><h1>502 Bad Gateway</h1></body></html>")),
+		Request:    r,
+	}, nil
+}
+
+func (g *gatewayErrors) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.calls
+}
+
+// A 502 on the Sunday post may follow a message that went out: through the
+// real Telegram client it keeps the claim, and neither the retries, the
+// later ticks, a restart nor a --digest-once post the week again.
+func TestSendIfDueGatewayErrorIsNotPostedAgain(t *testing.T) {
+	gw := &gatewayErrors{}
+	prev := http.DefaultTransport
+	http.DefaultTransport = gw
+	t.Cleanup(func() { http.DefaultTransport = prev })
+	send := func(ctx context.Context, text string) (string, error) {
+		return telegram.SendText(ctx, "123:not-a-real-token", "chat", text)
+	}
+
+	db := testDB(t)
+	markSent(t, db, "2026-W44")
+	h := &Handled{}
+	sunday := lis(t, "2026-11-08 19:00:00")
+	_ = schedule.Retry(context.Background(), instantClock{}, 3, 30*time.Second, func(ctx context.Context) error {
+		return SendIfDue(ctx, h, db, fakeLog{}, send, sunday)
+	})
+	if n := gw.count(); n != 1 {
+		t.Fatalf("Sunday tick posted %d times, want 1 (the 502)", n)
+	}
+	if got := sentWeeks(t, db); got != "2026-W44,2026-W45" {
+		t.Fatalf("digests = %s after a 502, want 2026-W45 still claimed", got)
+	}
+
+	for _, at := range []string{"2026-11-08 20:00:00", "2026-11-08 23:00:00", "2026-11-09 08:00:00", "2026-11-09 18:00:00"} {
+		if err := SendIfDue(context.Background(), h, db, fakeLog{}, send, lis(t, at)); err != nil {
+			t.Fatal(err)
+		}
+		if err := SendIfDue(context.Background(), &Handled{}, db, fakeLog{}, send, lis(t, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Send(context.Background(), &Handled{}, db, fakeLog{}, send, lis(t, "2026-11-08 21:00:00")); err != nil {
+		t.Fatal(err)
+	}
+	if n := gw.count(); n != 1 {
+		t.Errorf("posted %d times in all, want 1 (the 502)", n)
 	}
 }
 

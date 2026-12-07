@@ -105,9 +105,15 @@ func post(ctx context.Context, client *http.Client, apiBaseURL, method string, d
 		return "", rateLimited(body)
 	}
 
-	// Check HTTP status code
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("telegram API returned %d: %s", resp.StatusCode, string(body))
+		statusErr := redactToken(fmt.Errorf("telegram API returned %d: %s", resp.StatusCode, string(body)), apiBaseURL)
+		// Only Telegram's own ok=false answer says the message was not sent.
+		// A 5xx (Telegram's front end or a proxy timing out on the request)
+		// or a reply that is not Telegram's JSON says nothing about it.
+		if resp.StatusCode >= 500 || !refused(body) {
+			return "", fmt.Errorf("%w: %w", ErrDeliveryUnknown, statusErr)
+		}
+		return "", statusErr
 	}
 
 	// Parse Telegram API response
@@ -138,10 +144,20 @@ func post(ctx context.Context, client *http.Client, apiBaseURL, method string, d
 	return strconv.FormatInt(telegramResp.Result.MessageID, 10), nil
 }
 
+// refused reports whether body is Telegram's JSON answer with ok=false.
+func refused(body []byte) bool {
+	var r struct {
+		OK *bool `json:"ok"`
+	}
+	return json.Unmarshal(body, &r) == nil && r.OK != nil && !*r.OK
+}
+
 // ErrDeliveryUnknown marks a failure after the request may have reached
 // Telegram (a transport error or timeout, a cut-off response, a 2xx reply
-// that cannot be parsed): the message may have been delivered. sendMessage has no idempotency key, so a caller
-// that must not post twice should not retry these.
+// that cannot be parsed, a 5xx, a non-2xx reply that is not Telegram's
+// ok=false): the message may have been delivered. sendMessage has no
+// idempotency key, so a caller that must not post twice should not retry
+// these.
 var ErrDeliveryUnknown = errors.New("telegram delivery unknown")
 
 // requestError wraps a request-creation or transport error without the
