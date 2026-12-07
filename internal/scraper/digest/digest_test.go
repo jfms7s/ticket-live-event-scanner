@@ -262,7 +262,7 @@ func TestSendPostsOneDigest(t *testing.T) {
 	insert(t, db, ev{id: 1, title: "Workshop", date: "2025-11-12", discovered: sunday.Add(-time.Hour)})
 	snd := &recordingSender{}
 
-	if err := Send(context.Background(), db, fakeLog{}, snd.send, sunday); err != nil {
+	if err := Send(context.Background(), &Handled{}, db, fakeLog{}, snd.send, sunday); err != nil {
 		t.Fatal(err)
 	}
 	if len(snd.texts) != 1 || !strings.Contains(snd.texts[0], "Wed 12 Nov · Workshop") {
@@ -270,7 +270,7 @@ func TestSendPostsOneDigest(t *testing.T) {
 	}
 
 	// A re-run the same week posts nothing.
-	if err := Send(context.Background(), db, fakeLog{}, snd.send, sunday.Add(time.Minute)); err != nil {
+	if err := Send(context.Background(), &Handled{}, db, fakeLog{}, snd.send, sunday.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if len(snd.texts) != 1 {
@@ -281,11 +281,11 @@ func TestSendPostsOneDigest(t *testing.T) {
 func TestSendReturnsAFailureAndRecordsNothing(t *testing.T) {
 	db := testDB(t)
 	snd := &recordingSender{err: errors.New("telegram down")}
-	if err := Send(context.Background(), db, fakeLog{}, snd.send, sunday); err == nil {
+	if err := Send(context.Background(), &Handled{}, db, fakeLog{}, snd.send, sunday); err == nil {
 		t.Fatal("Send hid a failed post")
 	}
 	snd.err = nil
-	if err := Send(context.Background(), db, fakeLog{}, snd.send, sunday); err != nil || len(snd.texts) != 1 {
+	if err := Send(context.Background(), &Handled{}, db, fakeLog{}, snd.send, sunday); err != nil || len(snd.texts) != 1 {
 		t.Errorf("retry: %v, posted %d; want it posted once now", err, len(snd.texts))
 	}
 }
@@ -294,11 +294,11 @@ func TestSendReturnsAFailureAndRecordsNothing(t *testing.T) {
 func TestSendDoesNotRepostAfterAnUnknownOutcome(t *testing.T) {
 	db := testDB(t)
 	snd := &recordingSender{err: fmt.Errorf("%w: timeout", telegram.ErrDeliveryUnknown)}
-	if err := Send(context.Background(), db, fakeLog{}, snd.send, sunday); err != nil {
+	if err := Send(context.Background(), &Handled{}, db, fakeLog{}, snd.send, sunday); err != nil {
 		t.Fatalf("Send = %v, want nil (recorded, not retried)", err)
 	}
 	snd.err = nil
-	if err := Send(context.Background(), db, fakeLog{}, snd.send, sunday.Add(time.Minute)); err != nil || len(snd.texts) != 0 {
+	if err := Send(context.Background(), &Handled{}, db, fakeLog{}, snd.send, sunday.Add(time.Minute)); err != nil || len(snd.texts) != 0 {
 		t.Errorf("second Send: %v, posted %d; want nothing posted again", err, len(snd.texts))
 	}
 }

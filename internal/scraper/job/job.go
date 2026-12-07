@@ -103,6 +103,11 @@ func shouldRecord(err error) bool {
 	return !errors.Is(err, context.Canceled)
 }
 
+// digestWeeks is this process's record of the digest weeks it has handled
+// (see digest.Handled): one per process, so no Deps value, however built,
+// can post a week a second time.
+var digestWeeks digest.Handled
+
 // Digest builds this week's digest from the events table and the run log
 // and posts it once (see package digest). It scrapes nothing and records no
 // run.
@@ -111,5 +116,17 @@ func Digest(ctx context.Context, d Deps) error {
 		log.Printf("The Telegram channel is disabled; the digest is skipped")
 		return nil
 	}
-	return digest.Send(ctx, d.DB, runs.NewReader(runs.SQLStore{DB: d.DB}), d.SendDigest, time.Now())
+	return digest.Send(ctx, &digestWeeks, d.DB, runs.NewReader(runs.SQLStore{DB: d.DB}), d.SendDigest, time.Now())
+}
+
+// DigestIfDue posts the digest if one is due now (see digest.SendIfDue):
+// from Sunday 19:00 Lisbon to Monday 19:00 unless it is sent, so a Sunday
+// missed while the process was down is caught up at the next start or
+// hourly tick. With the Telegram channel disabled it does nothing; start-up
+// already logged that.
+func DigestIfDue(ctx context.Context, d Deps) error {
+	if d.SendDigest == nil {
+		return nil
+	}
+	return digest.SendIfDue(ctx, &digestWeeks, d.DB, runs.NewReader(runs.SQLStore{DB: d.DB}), d.SendDigest, time.Now())
 }
