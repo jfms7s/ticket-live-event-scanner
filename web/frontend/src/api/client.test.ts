@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { deleteEvent, fetchEvents, fetchRuns } from './client';
+import { addWatch, deleteEvent, fetchEvents, fetchRuns, updateWatch } from './client';
 
 function stubFetch(response: Partial<Response>) {
   const fetchMock = vi.fn().mockResolvedValue(response);
@@ -54,5 +54,28 @@ describe('api client', () => {
     stubFetch({ ok: false, status: 503 });
 
     await expect(fetchRuns()).rejects.toThrow(/API error: 503/);
+  });
+});
+
+describe('watch cap', () => {
+  // The Watches page shows these messages in its error banner.
+  const capError = 'at most 20 hub pages can be watched at once: disable one first';
+
+  it('shows the cap error when adding a watch past the cap', async () => {
+    stubFetch({ ok: false, status: 409, json: async () => ({ error: capError }) });
+
+    await expect(addWatch('fado-hub-500', '')).rejects.toThrow(capError);
+  });
+
+  it('shows the cap error when re-enabling a watch past the cap', async () => {
+    stubFetch({ ok: false, status: 409, json: async () => ({ error: capError }) });
+
+    await expect(updateWatch('fado-hub-500', { enabled: true })).rejects.toThrow(capError);
+  });
+
+  it('keeps the rate limit error apart from the cap error', async () => {
+    stubFetch({ ok: false, status: 429, json: async () => ({ error: 'too many requests, try again later' }) });
+
+    await expect(addWatch('fado-hub-500', '')).rejects.toThrow('too many requests, try again later');
   });
 });

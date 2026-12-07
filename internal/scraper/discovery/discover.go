@@ -43,7 +43,7 @@ func (s *Scraper) Discover(ctx context.Context) error {
 
 		hub := HubStats{Slug: hubSlug, ID: hubID}
 		published := s.Stats.EventsPublished
-		hub.Err = s.fetchHubPage(ctx, hubSlug, hubID, today, &hub)
+		hub.Err = s.scrapeHub(ctx, hubSlug, hubID, today, &hub)
 		hub.NewEvents = s.Stats.EventsPublished - published
 		s.Stats.Hubs = append(s.Stats.Hubs, hub)
 		if hub.Err != nil {
@@ -58,6 +58,19 @@ func (s *Scraper) Discover(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// scrapeHub runs fetchHubPage under the hub's own timeout (s.hubTimeout), so
+// a slow or hanging hub is abandoned and the run goes on to the next one. A
+// hub cut that way fails with an error that says so.
+func (s *Scraper) scrapeHub(ctx context.Context, hubSlug string, hubID int64, today string, hub *HubStats) error {
+	hctx, cancel := context.WithTimeout(ctx, s.hubTimeout)
+	defer cancel()
+	err := s.fetchHubPage(hctx, hubSlug, hubID, today, hub)
+	if err != nil && ctx.Err() == nil && errors.Is(hctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("hub page %d timed out after %v: %w", hubID, s.hubTimeout, hctx.Err())
+	}
+	return err
 }
 
 // fetchHubPage fetches a venue/series hub page (the project design doc,
@@ -106,7 +119,11 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 			continue
 		}
 
-		time.Sleep(time.Duration(s.cfg.RequestDelayMS) * time.Millisecond)
+		// Once the hub's time is up, stop: the sessions left would each
+		// still wait out the request delay only to fail.
+		if err := sleep(ctx, time.Duration(s.cfg.RequestDelayMS)*time.Millisecond); err != nil {
+			return fmt.Errorf("hub page %d: %w", hubID, err)
+		}
 
 		if err := s.fetchAndPublishEvent(ctx, sess, hubSlug); errors.Is(err, errSkip) {
 			s.skip(ctx, sess.EventID, err)
@@ -121,6 +138,22 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 	}
 
 	return nil
+}
+
+// sleep waits d, or returns ctx's error as soon as it is done (at once if it
+// already is).
+func sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // lisbon is the venue's time zone: "today" for future sessions is a

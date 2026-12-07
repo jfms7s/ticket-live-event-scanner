@@ -19,6 +19,13 @@ const baseURL = "https://www.ticketline.pt"
 // httpTimeout bounds each individual page fetch.
 const httpTimeout = 15 * time.Second
 
+// hubTimeout bounds one hub page and its sessions' detail pages, so a slow or
+// hanging hub cannot use up the run (job.ScrapeTimeout, 15 minutes) and the
+// hubs after it still run. It is fixed rather than a share of the run: a
+// hub's first run fetches a detail page per session, each after the request
+// delay, and three minutes leaves room for about a hundred of them.
+const hubTimeout = 3 * time.Minute
+
 // Stats tracks counters for a single discovery run.
 type Stats struct {
 	EventsFound     int
@@ -68,8 +75,10 @@ type Scraper struct {
 	skipped  skipStore
 	skipIDs  map[int64]bool
 	// now is the clock "future session" is counted against.
-	now   func() time.Time
-	Stats Stats
+	now func() time.Time
+	// hubTimeout bounds each hub (see the constant); tests shorten it.
+	hubTimeout time.Duration
+	Stats      Stats
 }
 
 // New constructs a Scraper that queues what it finds through q and reads
@@ -83,14 +92,15 @@ func New(cfg config.Config, db *sql.DB, q enqueuer) *Scraper {
 // production, an httptest server in tests).
 func newScraper(cfg config.Config, site string, db *sql.DB, q enqueuer) *Scraper {
 	return &Scraper{
-		cfg:      cfg,
-		baseURL:  site,
-		fetcher:  fetch.New(cfg.UserAgent, httpTimeout),
-		db:       db,
-		queue:    q,
-		knownIDs: make(map[int64]bool),
-		skipped:  newSkipStore(db),
-		skipIDs:  make(map[int64]bool),
-		now:      time.Now,
+		cfg:        cfg,
+		baseURL:    site,
+		fetcher:    fetch.New(cfg.UserAgent, httpTimeout),
+		db:         db,
+		queue:      q,
+		knownIDs:   make(map[int64]bool),
+		skipped:    newSkipStore(db),
+		skipIDs:    make(map[int64]bool),
+		now:        time.Now,
+		hubTimeout: hubTimeout,
 	}
 }

@@ -14,6 +14,13 @@ The API has no authentication yet, so the routes that change state are rate-limi
 - **Behind an ingress, set `TRUSTED_PROXY_CIDRS`.** Without it every client shares the ingress's one budget, so one client can block everyone's writes, and the process logs a WARNING at start-up. `deploy/k8s/web-ui-api.yaml` sets it to `10.42.0.0/16`, the k3s default pod range, where Traefik runs. The production Helm chart lives in a separate repo and must set it too, to the pod range of the cluster it runs on.
 - The limiter remembers at most 10,000 client addresses. It forgets one that has been idle long enough for its bucket to refill (a minute; the sweep runs at most once a minute). At the cap, a new address replaces the fullest of 8 remembered ones taken in Go's randomised map order, so a flood of new addresses does not scan the whole table, and a client that is out of budget is kept as long as the sample holds a fuller one (it is only forgotten if all 8 are out of budget too). The budgets live in `internal/webui/api/ratelimit.go` and reset when the pod restarts.
 
+## Watch limit and hub timeout
+
+Every enabled watch costs a hub fetch plus a detail fetch per new session each hourly run, each after the request delay, so the scraper bounds both how many hubs it scrapes and how long one hub may take:
+
+- **At most 20 enabled watches** (`maxEnabledWatches` in `internal/webui/api/watches_handlers.go`). Past it, `POST /api/watches` and a `PATCH /api/watches/{slug}` that re-enables a watch answer `409` with `{"error": "at most 20 hub pages can be watched at once: disable one first"}`, and the dashboard shows that message. It is a 409, not the rate limit's 429: waiting does not lift it, disabling a watch does. Disabled watches do not count, renaming never does, and the count and the insert or update share one SQLite transaction, so concurrent requests cannot pass the cap. Hubs seeded from `TICKETLINE_HUB_PAGES` are not refused, and an install already past the cap keeps its watches: only adding or re-enabling one is refused until enough are disabled.
+- **Three minutes per hub** (`hubTimeout` in `internal/scraper/discovery/scraper.go`), inside the run's 15 minutes. A hub that takes longer is abandoned, logged and recorded in the run log as a failed hub (`hub page <id> timed out after 3m0s`), and the run goes on to the next one.
+
 ## Local checks
 
 These are the commands `.github/workflows/test.yml` runs, from the repo root.

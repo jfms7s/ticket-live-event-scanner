@@ -86,25 +86,25 @@ func testDB(t *testing.T, withTable bool) *sql.DB {
 func TestAddListUpdate(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
 
-	w, err := Add(ctx, db, "a-1", "Maia", now)
+	w, err := Add(ctx, db, "a-1", "Maia", now, 0)
 	if err != nil || !w.Enabled || w.Label != "Maia" || w.AddedAt != "2026-11-04T12:00:00Z" {
 		t.Fatalf("Add = %+v, %v", w, err)
 	}
-	if _, err := Add(ctx, db, "a-1", "again", now); !errors.Is(err, ErrDuplicate) {
+	if _, err := Add(ctx, db, "a-1", "again", now, 0); !errors.Is(err, ErrDuplicate) {
 		t.Errorf("duplicate Add error = %v, want ErrDuplicate", err)
 	}
 
 	off := false
-	w, err = Update(ctx, db, "a-1", &off, nil)
+	w, err = Update(ctx, db, "a-1", &off, nil, 0)
 	if err != nil || w.Enabled || w.Label != "Maia" {
 		t.Errorf("Update(disable) = %+v, %v", w, err)
 	}
 	label := "Maia hub"
-	w, err = Update(ctx, db, "a-1", nil, &label)
+	w, err = Update(ctx, db, "a-1", nil, &label, 0)
 	if err != nil || w.Enabled || w.Label != "Maia hub" {
 		t.Errorf("Update(label) = %+v, %v", w, err)
 	}
-	if _, err := Update(ctx, db, "missing-9", &off, nil); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := Update(ctx, db, "missing-9", &off, nil, 0); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("Update(missing) error = %v, want sql.ErrNoRows", err)
 	}
 
@@ -137,7 +137,7 @@ func TestResolveSeedsAnEmptyTable(t *testing.T) {
 // drop the configured hubs.
 func TestResolveSeedsAroundAnExistingWatch(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
-	Add(ctx, db, "user-hub-55", "", now)
+	Add(ctx, db, "user-hub-55", "", now, 0)
 
 	got, err := Resolve(ctx, db, []string{"a-1", "b-2"}, now)
 	if err != nil || !reflect.DeepEqual(got, []string{"user-hub-55", "a-1", "b-2"}) {
@@ -152,7 +152,7 @@ func TestResolveKeepsADisabledSeededHubDisabled(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
 	Resolve(ctx, db, []string{"a-1", "b-2"}, now)
 	off := false
-	Update(ctx, db, "b-2", &off, nil)
+	Update(ctx, db, "b-2", &off, nil, 0)
 
 	got, err := Resolve(ctx, db, []string{"a-1", "b-2"}, now)
 	if err != nil || !reflect.DeepEqual(got, []string{"a-1"}) {
@@ -164,7 +164,7 @@ func TestResolveAllDisabledIsEmpty(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
 	Resolve(ctx, db, []string{"a-1"}, now)
 	off := false
-	Update(ctx, db, "a-1", &off, nil)
+	Update(ctx, db, "a-1", &off, nil, 0)
 	got, err := Resolve(ctx, db, []string{"a-1"}, now)
 	if err != nil || len(got) != 0 {
 		t.Errorf("Resolve = %v, %v; want none", got, err)
@@ -199,11 +199,61 @@ func TestResolveDoesNotStoreAnInvalidSeedEntry(t *testing.T) {
 
 func TestAddRejectsTheSameHubIDUnderAnotherSlug(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
-	Add(ctx, db, "maia-98164", "", now)
+	Add(ctx, db, "maia-98164", "", now, 0)
 	for _, slug := range []string{"maia-98164", "MAIA-98164", "other-name-98164"} {
-		if _, err := Add(ctx, db, slug, "", now); !errors.Is(err, ErrDuplicate) {
+		if _, err := Add(ctx, db, slug, "", now, 0); !errors.Is(err, ErrDuplicate) {
 			t.Errorf("Add(%q) error = %v, want ErrDuplicate", slug, err)
 		}
+	}
+}
+
+// The limit counts enabled watches: a disabled one frees a place, and
+// re-enabling one is refused like adding one.
+func TestAddAndEnableStopAtTheLimit(t *testing.T) {
+	db, ctx := testDB(t, true), context.Background()
+	const limit = 2
+	for _, slug := range []string{"a-1", "b-2"} {
+		if _, err := Add(ctx, db, slug, "", now, limit); err != nil {
+			t.Fatalf("Add(%s) = %v", slug, err)
+		}
+	}
+	if _, err := Add(ctx, db, "c-3", "", now, limit); !errors.Is(err, ErrTooManyEnabled) {
+		t.Fatalf("Add past the limit error = %v, want ErrTooManyEnabled", err)
+	}
+	if ws, _ := List(ctx, db); len(ws) != 2 {
+		t.Errorf("a refused Add left %d watches, want 2", len(ws))
+	}
+
+	on, off := true, false
+	// Enabling a watch that is already enabled takes no new place.
+	if _, err := Update(ctx, db, "a-1", &on, nil, limit); err != nil {
+		t.Errorf("Update(enable an enabled watch) at the limit = %v", err)
+	}
+	if _, err := Update(ctx, db, "a-1", &off, nil, limit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Add(ctx, db, "c-3", "", now, limit); err != nil {
+		t.Fatalf("Add after disabling one = %v", err)
+	}
+
+	label := "renamed"
+	if _, err := Update(ctx, db, "a-1", &on, &label, limit); !errors.Is(err, ErrTooManyEnabled) {
+		t.Errorf("Update(re-enable) past the limit error = %v, want ErrTooManyEnabled", err)
+	}
+	if w, _ := Update(ctx, db, "a-1", nil, nil, limit); w.Enabled || w.Label != "" {
+		t.Errorf("a refused Update changed the watch: %+v", w)
+	}
+	// Renaming and disabling never count.
+	if _, err := Update(ctx, db, "a-1", nil, &label, limit); err != nil {
+		t.Errorf("Update(label) at the limit = %v", err)
+	}
+	if _, err := Update(ctx, db, "missing-9", &on, nil, limit); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("Update(enable missing) error = %v, want sql.ErrNoRows", err)
+	}
+
+	// No limit (the TICKETLINE_HUB_PAGES seed).
+	if _, err := Add(ctx, db, "d-4", "", now, 0); err != nil {
+		t.Errorf("Add without a limit = %v", err)
 	}
 }
 
@@ -230,7 +280,7 @@ func TestResolveFailsOnADatabaseError(t *testing.T) {
 // enabled watch is scraped once, not dropped.
 func TestResolveKeepsAnEnabledWatchForTheSameHub(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
-	Add(ctx, db, "MAIA-98164", "", now)
+	Add(ctx, db, "MAIA-98164", "", now, 0)
 	got, err := Resolve(ctx, db, []string{"maia-98164"}, now)
 	if err != nil || !reflect.DeepEqual(got, []string{"MAIA-98164"}) {
 		t.Errorf("Resolve = %v, %v; want the enabled watch once", got, err)
