@@ -12,6 +12,8 @@ const SORT_VALUES: Record<SortKey, (event: Event) => string | number> = {
 };
 
 export function getSortValue(event: Event, key: SortKey): string | number {
-  // A key outside SortKey (untyped callers) sorts as the empty string.
-  return SORT_VALUES[key]?.(event) ?? '';
+  // A key outside SortKey (untyped callers), including one inherited from
+  // Object.prototype such as 'toString', sorts as the empty string.
+  if (!Object.prototype.hasOwnProperty.call(SORT_VALUES, key)) return '';
+  return SORT_VALUES[key](event);
 }
