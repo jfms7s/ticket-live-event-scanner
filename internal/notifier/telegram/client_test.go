@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -159,82 +161,66 @@ func TestSendTelegramMessageImageCaptionTooLong(t *testing.T) {
 	}
 }
 
-// TestSendTelegramMessageHTTPError tests non-2xx HTTP response
-func TestSendTelegramMessageHTTPError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		w.Write([]byte("unauthorized"))
-	}))
-	defer server.Close()
-
-	ctx := context.Background()
-	disc := event.Discovered{
-		EventID: 123,
-		Title:   "Test Event",
-		URL:     "https://example.com/event",
+// TestSendTelegramMessageFailures covers the replies that must come back
+// as an error with an empty message id.
+func TestSendTelegramMessageFailures(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"non-2xx HTTP status", http.StatusUnauthorized, "unauthorized"},
+		{"ok=false", http.StatusOK, `{"ok":false,"error_code":400}`},
+		{"malformed JSON", http.StatusOK, "not valid json"},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
 
-	messageID, err := sendTelegramMessage(ctx, http.DefaultClient, server.URL, "test-chat-id", disc)
-	if err == nil {
-		t.Errorf("expected error, got success with messageID %s", messageID)
-	}
-
-	if messageID != "" {
-		t.Errorf("expected empty messageID on error, got %s", messageID)
-	}
-}
-
-// TestSendTelegramMessageOKFalse tests Telegram's ok=false response
-func TestSendTelegramMessageOKFalse(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		resp := map[string]interface{}{
-			"ok":         false,
-			"error_code": 400,
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(resp)
-	}))
-	defer server.Close()
-
-	ctx := context.Background()
-	disc := event.Discovered{
-		EventID: 123,
-		Title:   "Test Event",
-		URL:     "https://example.com/event",
-	}
-
-	messageID, err := sendTelegramMessage(ctx, http.DefaultClient, server.URL, "test-chat-id", disc)
-	if err == nil {
-		t.Errorf("expected error when ok=false, got success with messageID %s", messageID)
-	}
-
-	if messageID != "" {
-		t.Errorf("expected empty messageID on error, got %s", messageID)
+			disc := event.Discovered{EventID: 123, Title: "Test Event", URL: "https://example.com/event"}
+			messageID, err := sendTelegramMessage(context.Background(), http.DefaultClient, server.URL, "test-chat-id", disc)
+			if err == nil {
+				t.Errorf("expected error, got success with messageID %s", messageID)
+			}
+			if messageID != "" {
+				t.Errorf("expected empty messageID on error, got %s", messageID)
+			}
+		})
 	}
 }
 
-// TestSendTelegramMessageMalformedJSON tests invalid JSON response
-func TestSendTelegramMessageMalformedJSON(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte("not valid json"))
-	}))
-	defer server.Close()
+// stubDefaultTransport answers every request the exported senders make to
+// api.telegram.org with a canned Bot API reply, and returns the paths seen.
+func stubDefaultTransport(t *testing.T, body string) *[]string {
+	t.Helper()
+	var paths []string
+	old := http.DefaultTransport
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.Host+r.URL.Path)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = old })
+	return &paths
+}
 
-	ctx := context.Background()
-	disc := event.Discovered{
-		EventID: 123,
-		Title:   "Test Event",
-		URL:     "https://example.com/event",
+func TestExportedSendersPostToTheBotAPI(t *testing.T) {
+	paths := stubDefaultTransport(t, `{"ok":true,"result":{"message_id":5}}`)
+
+	id, err := SendTelegramMessage(context.Background(), "tok", "chat", event.Discovered{EventID: 1, Title: "T", URL: "https://example.com"})
+	if err != nil || id != "5" {
+		t.Fatalf("SendTelegramMessage() = %q, %v", id, err)
 	}
-
-	messageID, err := sendTelegramMessage(ctx, http.DefaultClient, server.URL, "test-chat-id", disc)
-	if err == nil {
-		t.Errorf("expected error for malformed JSON, got success with messageID %s", messageID)
+	id, err = SendText(context.Background(), "tok", "chat", "<b>hi</b>")
+	if err != nil || id != "5" {
+		t.Fatalf("SendText() = %q, %v", id, err)
 	}
-
-	if messageID != "" {
-		t.Errorf("expected empty messageID on error, got %s", messageID)
+	want := []string{"api.telegram.org/bottok/sendMessage", "api.telegram.org/bottok/sendMessage"}
+	if !reflect.DeepEqual(*paths, want) {
+		t.Errorf("requests = %v, want %v", *paths, want)
 	}
 }
 
