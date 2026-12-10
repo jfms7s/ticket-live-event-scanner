@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as client from '../api/client';
 import { makeEvent, makeNotification } from '../testing/fixtures';
+import { mockPurchaseAndDelete, resetTestEnvironment } from '../testing/lifecycle';
 import type { Event } from '../types';
 import { EventRow } from './EventRow';
 
@@ -23,16 +24,10 @@ function renderRow(event: Event, handlers: Partial<Parameters<typeof EventRow>[0
 
 beforeEach(() => {
   vi.mocked(client.retriggerEvent).mockResolvedValue(undefined);
-  vi.mocked(client.setPurchased).mockResolvedValue(undefined);
-  vi.mocked(client.deleteEvent).mockResolvedValue(undefined);
+  mockPurchaseAndDelete();
 });
 
-afterEach(() => {
-  cleanup();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(resetTestEnvironment);
 
 describe('EventRow rendering', () => {
   it('shows the event details with a link to the event', () => {

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import * as client from './api/client';
 import { makeEvent, makeHubStatus, makeNotification, makeWatch } from './testing/fixtures';
+import { mockPurchaseAndDelete, resetTestEnvironment } from './testing/lifecycle';
 import type { Event } from './types';
 
 vi.mock('./api/client');
@@ -29,16 +30,10 @@ beforeEach(() => {
   vi.mocked(client.fetchEvents).mockResolvedValue(EVENTS);
   vi.mocked(client.fetchRuns).mockResolvedValue({ latest: [makeHubStatus()], runs: [] });
   vi.mocked(client.fetchWatches).mockResolvedValue([makeWatch()]);
-  vi.mocked(client.setPurchased).mockResolvedValue(undefined);
-  vi.mocked(client.deleteEvent).mockResolvedValue(undefined);
+  mockPurchaseAndDelete();
 });
 
-afterEach(() => {
-  cleanup();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(resetTestEnvironment);
 
 describe('App events view', () => {
   it('shows a loading row, then the events', async () => {

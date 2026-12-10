@@ -155,9 +155,8 @@ func migratedDB(t *testing.T) *sql.DB {
 // over), loading the known set and discovering once.
 func run(t *testing.T, site *hubSite, db *sql.DB, pub *recordingPublisher) error {
 	t.Helper()
-	cfg := config.Config{UserAgent: "test", HubPages: []string{hubSlug}}
-	s := newScraper(cfg, site.srv.URL, db, pub)
-	if err := s.LoadKnownIDs(context.Background()); err != nil {
+	s, err := loadedScraper(t, site, db, pub)
+	if err != nil {
 		return fmt.Errorf("load known IDs: %w", err)
 	}
 	return s.Discover(context.Background())

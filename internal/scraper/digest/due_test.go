@@ -1,7 +1,6 @@
 package digest
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -148,11 +147,7 @@ func sentWeeks(t *testing.T, db *sql.DB) string {
 // tick runs SendIfDue at each of the given Lisbon times, failing on error.
 func tick(t *testing.T, h *Handled, db *sql.DB, snd *recordingSender, ats ...string) {
 	t.Helper()
-	for _, at := range ats {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tickSend(t, h, db, snd.send, ats...)
 }
 
 // A pod that was down on Sunday evening posts the missed digest when it
@@ -202,9 +197,7 @@ func TestSendIfDueRetriesAFailedSendOnALaterTick(t *testing.T) {
 	markSent(t, db, "2026-W44")
 	snd := &recordingSender{err: errors.New("telegram down")}
 	h := &Handled{}
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-08 19:00:00")); err == nil {
-		t.Fatal("SendIfDue hid a failed post")
-	}
+	sundayPostFails(t, h, db, snd.send)
 	if got := sentWeeks(t, db); got != "2026-W44" {
 		t.Fatalf("digests = %s after a failed post, want nothing new recorded", got)
 	}

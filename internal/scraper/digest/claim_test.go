@@ -148,15 +148,30 @@ func TestSendIfDueCancelledDuringTheSendIsNotPostedAgain(t *testing.T) {
 			}
 
 			snd.during = nil
-			for _, at := range []string{"2026-11-08 19:01:00", "2026-11-08 20:00:00", "2026-11-09 08:00:00"} {
-				if err := SendIfDue(context.Background(), &Handled{}, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-					t.Fatal(err)
-				}
-			}
+			tickSend(t, &Handled{}, db, snd.send, "2026-11-08 19:01:00", "2026-11-08 20:00:00", "2026-11-09 08:00:00")
 			if calls, _ := snd.count(); calls != 1 {
 				t.Errorf("posted %d times, want 1 (the one cut short)", calls)
 			}
 		})
+	}
+}
+
+// tickSend runs SendIfDue at each of the times, failing the test on an error.
+func tickSend(t *testing.T, h *Handled, db *sql.DB, send func(context.Context, string) (string, error), ats ...string) {
+	t.Helper()
+	for _, at := range ats {
+		if err := SendIfDue(context.Background(), h, db, fakeLog{}, send, lis(t, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// sundayPostFails runs the Sunday 19:00 check and fails the test unless it
+// reports the failed post.
+func sundayPostFails(t *testing.T, h *Handled, db *sql.DB, send func(context.Context, string) (string, error)) {
+	t.Helper()
+	if err := SendIfDue(context.Background(), h, db, fakeLog{}, send, lis(t, "2026-11-08 19:00:00")); err == nil {
+		t.Fatal("SendIfDue hid a failed post")
 	}
 }
 
@@ -240,17 +255,11 @@ func TestSendIfDueKnownFailureReleasesTheClaim(t *testing.T) {
 	snd := &scriptedSender{errs: []error{errKnown}}
 	h := &Handled{}
 
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-08 19:00:00")); err == nil {
-		t.Fatal("SendIfDue hid a failed post")
-	}
+	sundayPostFails(t, h, db, snd.send)
 	if got := sentWeeks(t, db); got != "2026-W44" {
 		t.Fatalf("digests = %s after a refused post, want the claim released", got)
 	}
-	for _, at := range []string{"2026-11-08 20:00:00", "2026-11-08 21:00:00", "2026-11-09 08:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tickSend(t, h, db, snd.send, "2026-11-08 20:00:00", "2026-11-08 21:00:00", "2026-11-09 08:00:00")
 	if calls, posted := snd.count(); calls != 2 || posted != 1 {
 		t.Errorf("calls %d, posted %d; want the refused one and one retry that posted", calls, posted)
 	}
@@ -269,19 +278,13 @@ func TestSendIfDueReleaseFailsSkipsTheWeek(t *testing.T) {
 	snd := &scriptedSender{errs: []error{errKnown}}
 	h := &Handled{}
 
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-08 19:00:00")); err == nil {
-		t.Fatal("SendIfDue hid a failed post")
-	}
+	sundayPostFails(t, h, db, snd.send)
 	if !strings.Contains(logs.String(), "ERROR") || !strings.Contains(logs.String(), "2026-W45") {
 		t.Errorf("log = %q, want an ERROR naming the skipped week", logs.String())
 	}
 	for _, at := range []string{"2026-11-08 20:00:00", "2026-11-09 08:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-		if err := SendIfDue(context.Background(), &Handled{}, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
+		tickSend(t, h, db, snd.send, at)
+		tickSend(t, &Handled{}, db, snd.send, at)
 	}
 	if calls, _ := snd.count(); calls != 1 {
 		t.Errorf("posted %d times, want 1 (the refused one)", calls)
@@ -296,15 +299,11 @@ func TestSendIfDueNeverPostsAWeekTwiceInOneProcess(t *testing.T) {
 	snd := &scriptedSender{}
 	h := &Handled{}
 
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-08 19:00:00")); err != nil {
-		t.Fatal(err)
-	}
+	tickSend(t, h, db, snd.send, "2026-11-08 19:00:00")
 	if _, err := db.Exec(`DELETE FROM digests WHERE week = '2026-W45'`); err != nil {
 		t.Fatal(err)
 	}
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-08 20:00:00")); err != nil {
-		t.Fatal(err)
-	}
+	tickSend(t, h, db, snd.send, "2026-11-08 20:00:00")
 	if calls, _ := snd.count(); calls != 1 {
 		t.Errorf("posted %d times, want 1", calls)
 	}
@@ -409,12 +408,8 @@ func TestSendIfDueGatewayErrorIsNotPostedAgain(t *testing.T) {
 	}
 
 	for _, at := range []string{"2026-11-08 20:00:00", "2026-11-08 23:00:00", "2026-11-09 08:00:00", "2026-11-09 18:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-		if err := SendIfDue(context.Background(), &Handled{}, db, fakeLog{}, send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
+		tickSend(t, h, db, send, at)
+		tickSend(t, &Handled{}, db, send, at)
 	}
 	if err := Send(context.Background(), &Handled{}, db, fakeLog{}, send, lis(t, "2026-11-08 21:00:00")); err != nil {
 		t.Fatal(err)
@@ -433,11 +428,7 @@ func TestSendIfDueSkipsAMissPastTheWindowAndLogsItOnce(t *testing.T) {
 	snd := &scriptedSender{}
 	h := &Handled{}
 
-	for _, at := range []string{"2026-11-09 19:00:00", "2026-11-09 20:00:00", "2026-11-10 09:00:00", "2026-11-15 18:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tickSend(t, h, db, snd.send, "2026-11-09 19:00:00", "2026-11-09 20:00:00", "2026-11-10 09:00:00", "2026-11-15 18:00:00")
 	if calls, _ := snd.count(); calls != 0 {
 		t.Errorf("posted %d times past the window, want 0", calls)
 	}
@@ -446,9 +437,7 @@ func TestSendIfDueSkipsAMissPastTheWindowAndLogsItOnce(t *testing.T) {
 	}
 
 	// The next Sunday's goes out as usual.
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-15 19:00:00")); err != nil {
-		t.Fatal(err)
-	}
+	tickSend(t, h, db, snd.send, "2026-11-15 19:00:00")
 	if calls, _ := snd.count(); calls != 1 {
 		t.Errorf("posted %d times on the next Sunday, want 1", calls)
 	}
@@ -464,11 +453,7 @@ func TestSendIfDueIgnoresARowFromTheFuture(t *testing.T) {
 	snd := &scriptedSender{}
 	h := &Handled{}
 
-	for _, at := range []string{"2026-11-08 19:00:00", "2026-11-08 20:00:00", "2026-11-09 08:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tickSend(t, h, db, snd.send, "2026-11-08 19:00:00", "2026-11-08 20:00:00", "2026-11-09 08:00:00")
 	if calls, _ := snd.count(); calls != 1 {
 		t.Errorf("posted %d times, want 1", calls)
 	}
@@ -484,11 +469,7 @@ func TestSendIfDueOnlyAFutureRowIsAFirstDeployment(t *testing.T) {
 	markSent(t, db, "2030-W01")
 	snd := &scriptedSender{}
 	h := &Handled{}
-	for _, at := range []string{"2026-11-11 12:00:00", "2026-11-15 19:00:00", "2026-11-15 20:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tickSend(t, h, db, snd.send, "2026-11-11 12:00:00", "2026-11-15 19:00:00", "2026-11-15 20:00:00")
 	if calls, _ := snd.count(); calls != 1 {
 		t.Errorf("posted %d times, want 1 (Sunday 19:00)", calls)
 	}
