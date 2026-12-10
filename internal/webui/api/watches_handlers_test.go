@@ -211,10 +211,13 @@ func postConcurrently(t *testing.T, srv *httptest.Server, n int, wait func(), re
 		}()
 	}
 	wait()
-	if err := release(); err != nil {
+	err := release()
+	// Wait for the racers even when release failed: one calling t.Error
+	// after the test has ended would panic.
+	wg.Wait()
+	if err != nil {
 		t.Fatal(err)
 	}
-	wg.Wait()
 	return codes
 }
 
