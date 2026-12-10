@@ -15,6 +15,33 @@ import (
 	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 )
 
+// writeOK answers like the Bot API does for a message that was sent.
+func writeOK(w http.ResponseWriter, messageID int64) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"ok":     true,
+		"result": map[string]interface{}{"message_id": messageID},
+	})
+}
+
+// sendTextTo sends "hi" through a server that always answers status and
+// body, with token as the bot token in the API URL, and returns the error
+// (failing the test if there is none).
+func sendTextTo(t *testing.T, status int, body, token string) error {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
+	}))
+	defer server.Close()
+
+	id, err := sendText(context.Background(), server.Client(), server.URL+"/bot"+token, "chat", "hi")
+	if err == nil {
+		t.Fatalf("sendText = %q, nil; want an error", id)
+	}
+	return err
+}
+
 // TestSendTelegramMessageSuccess tests successful Telegram API response
 func TestSendTelegramMessageSuccess(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,12 +126,7 @@ func TestSendTelegramMessageWithImage(t *testing.T) {
 			t.Errorf("expected no 'text' field on a photo message, got %q", r.FormValue("text"))
 		}
 
-		resp := map[string]interface{}{
-			"ok":     true,
-			"result": map[string]interface{}{"message_id": int64(999)},
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(resp)
+		writeOK(w, 999)
 	}))
 	defer server.Close()
 
@@ -136,12 +158,7 @@ func TestSendTelegramMessageImageCaptionTooLong(t *testing.T) {
 	var gotPath string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
-		resp := map[string]interface{}{
-			"ok":     true,
-			"result": map[string]interface{}{"message_id": int64(1)},
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(resp)
+		writeOK(w, 1)
 	}))
 	defer server.Close()
 
@@ -240,15 +257,7 @@ func TestSendTextOutcomeOfA2xxReply(t *testing.T) {
 		"ok=false, no error code":  {body: `{"ok":false}`, wantUnknown: false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprint(w, tc.body)
-			}))
-			defer server.Close()
-
-			id, err := sendText(context.Background(), server.Client(), server.URL+"/botTOKEN", "chat", "hi")
-			if err == nil {
-				t.Fatalf("sendText = %q, nil; want an error", id)
-			}
+			err := sendTextTo(t, http.StatusOK, tc.body, "TOKEN")
 			if got := errors.Is(err, ErrDeliveryUnknown); got != tc.wantUnknown {
 				t.Errorf("errors.Is(%v, ErrDeliveryUnknown) = %v, want %v", err, got, tc.wantUnknown)
 			}
@@ -286,16 +295,7 @@ func TestSendTextOutcomeOfANon2xxReply(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tc.status)
-				fmt.Fprint(w, tc.body)
-			}))
-			defer server.Close()
-
-			id, err := sendText(context.Background(), server.Client(), server.URL+"/botSECRET-TOKEN", "chat", "hi")
-			if err == nil {
-				t.Fatalf("sendText = %q, nil; want an error", id)
-			}
+			err := sendTextTo(t, tc.status, tc.body, "SECRET-TOKEN")
 			if got := errors.Is(err, ErrDeliveryUnknown); got != tc.wantUnknown {
 				t.Errorf("errors.Is(%v, ErrDeliveryUnknown) = %v, want %v", err, got, tc.wantUnknown)
 			}

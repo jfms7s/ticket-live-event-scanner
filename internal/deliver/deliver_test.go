@@ -41,13 +41,20 @@ type fixture struct {
 	sleep []time.Duration
 }
 
-func newFixture(t *testing.T) *fixture {
+func openDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := store.Open(context.Background(), store.Options{Path: filepath.Join(t.TempDir(), "x.db"), AllowEmpty: true})
+	opts := store.Options{Path: filepath.Join(t.TempDir(), "queue.db"), AllowEmpty: true}
+	db, err := store.Open(context.Background(), opts)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	db := openDB(t)
 	clk := &clock{t: t0}
 	return &fixture{db: db, clk: clk, q: &outbox.Queue{DB: db, Now: clk.now}}
 }
@@ -109,24 +116,26 @@ func (s *tg) send(_ context.Context, d event.Discovered) (string, error) {
 func TestEnqueueTwiceQueuesAndSendsOnce(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	for i := 0; i < 2; i++ {
-		queued, err := f.q.EnqueueDiscovered(ctx, disc(1))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if queued != (i == 0) {
-			t.Errorf("enqueue %d queued = %v", i, queued)
-		}
+	first, err1 := f.q.EnqueueDiscovered(ctx, disc(1))
+	second, err2 := f.q.EnqueueDiscovered(ctx, disc(1))
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatal(err)
+	}
+	if !first || second {
+		t.Fatalf("queued = %v, %v, want true, false", first, second)
 	}
 	s := &tg{}
 	n, err := f.poller(Senders{Telegram: s.send}).ProcessDue(ctx)
 	if err != nil || n != 1 || len(s.sent) != 1 {
 		t.Fatalf("processed %d (%v), sent %v; want one", n, err, s.sent)
 	}
-	got := f.rows(t, 1, "telegram")
-	if len(got) != 1 || got[0].status != "sent" || got[0].msg != "m1" || got[0].attempts != 1 || got[0].next != "" {
+	if got := f.rows(t, 1, "telegram"); !isSentOnce(got) {
 		t.Errorf("rows = %+v", got)
 	}
+}
+
+func isSentOnce(rows []nrow) bool {
+	return len(rows) == 1 && rows[0] == nrow{status: "sent", msg: "m1", attempts: 1}
 }
 
 // The notification is queued with the event, in one transaction: if the
@@ -157,20 +166,7 @@ func TestRetriesFollowTheScheduleThenParks(t *testing.T) {
 
 	want := []time.Duration{time.Minute, 5 * time.Minute, 30 * time.Minute, 2 * time.Hour, 12 * time.Hour}
 	for i, wait := range want {
-		if n, _ := p.ProcessDue(ctx); n != 1 {
-			t.Fatalf("attempt %d: processed %d", i+1, n)
-		}
-		r := f.rows(t, 1, "telegram")[0]
-		if r.status != "pending" || r.attempts != i+1 || r.err != "boom" {
-			t.Fatalf("after attempt %d: %+v", i+1, r)
-		}
-		if r.next != outbox.Format(f.clk.now().Add(wait)) {
-			t.Errorf("after attempt %d next = %s, want now + %v", i+1, r.next, wait)
-		}
-		// Not due before its time.
-		if n, _ := p.ProcessDue(ctx); n != 0 {
-			t.Errorf("attempt %d: a row was taken before its retry time", i+1)
-		}
+		f.attemptAndExpectRetry(t, p, i+1, wait)
 		f.clk.add(wait)
 	}
 	if n, _ := p.ProcessDue(ctx); n != 1 {
@@ -183,6 +179,27 @@ func TestRetriesFollowTheScheduleThenParks(t *testing.T) {
 	f.clk.add(24 * time.Hour)
 	if n, _ := p.ProcessDue(ctx); n != 0 {
 		t.Error("a failed row was taken again")
+	}
+}
+
+// attemptAndExpectRetry runs one pass, checks that the row of event 1
+// failed attempt number attempt and is scheduled wait from now, and that it
+// is not taken again before then.
+func (f *fixture) attemptAndExpectRetry(t *testing.T, p *Poller, attempt int, wait time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	if n, _ := p.ProcessDue(ctx); n != 1 {
+		t.Fatalf("attempt %d: processed %d", attempt, n)
+	}
+	r := f.rows(t, 1, "telegram")[0]
+	if r.status != "pending" || r.attempts != attempt || r.err != "boom" {
+		t.Fatalf("after attempt %d: %+v", attempt, r)
+	}
+	if r.next != outbox.Format(f.clk.now().Add(wait)) {
+		t.Errorf("after attempt %d next = %s, want now + %v", attempt, r.next, wait)
+	}
+	if n, _ := p.ProcessDue(ctx); n != 0 {
+		t.Errorf("attempt %d: a row was taken before its retry time", attempt)
 	}
 }
 
@@ -296,6 +313,30 @@ func (m *mail) send(_ context.Context, p event.Purchased) (string, error) {
 	return "<id@x>", nil
 }
 
+// queueInvite marks the event purchased and queues its invite, as ticking
+// "purchased" does.
+func (f *fixture) queueInvite(t *testing.T, eventID int64) {
+	t.Helper()
+	f.db.Exec(`UPDATE events SET purchased = 1, invite_status = 'pending' WHERE id = ?`, eventID)
+	tx, _ := f.db.Begin()
+	if err := outbox.EnqueueInvite(context.Background(), tx, eventID, f.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	tx.Commit()
+}
+
+// passWithPanickingTelegram queues event 1 and runs one pass whose Telegram
+// sender panics with value.
+func (f *fixture) passWithPanickingTelegram(t *testing.T, value any) {
+	t.Helper()
+	ctx := context.Background()
+	f.q.EnqueueDiscovered(ctx, disc(1))
+	send := func(context.Context, event.Discovered) (string, error) { panic(value) }
+	if _, err := f.poller(Senders{Telegram: send}).pass(ctx); err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+}
+
 func (f *fixture) invite(t *testing.T, eventID int64) (status, errText string) {
 	t.Helper()
 	var s, e sql.NullString
@@ -310,12 +351,7 @@ func TestInviteIsSentAndRecordedOnTheEvent(t *testing.T) {
 	ctx := context.Background()
 	f.q.EnqueueDiscovered(ctx, disc(1))
 	f.db.Exec(`UPDATE notifications SET status = 'sent', next_attempt_at = NULL`) // the Telegram row is done
-	f.db.Exec(`UPDATE events SET purchased = 1, invite_status = 'pending' WHERE id = 1`)
-	tx, _ := f.db.Begin()
-	if err := outbox.EnqueueInvite(ctx, tx, 1, f.clk.now()); err != nil {
-		t.Fatal(err)
-	}
-	tx.Commit()
+	f.queueInvite(t, 1)
 
 	m := &mail{}
 	f.poller(Senders{Email: m.send}).ProcessDue(ctx)
@@ -335,10 +371,7 @@ func TestAnInviteThatKeepsFailingEndsFailedOnTheEvent(t *testing.T) {
 	ctx := context.Background()
 	f.q.EnqueueDiscovered(ctx, disc(1))
 	f.db.Exec(`UPDATE notifications SET status = 'sent', next_attempt_at = NULL`)
-	f.db.Exec(`UPDATE events SET purchased = 1, invite_status = 'pending' WHERE id = 1`)
-	tx, _ := f.db.Begin()
-	outbox.EnqueueInvite(ctx, tx, 1, f.clk.now())
-	tx.Commit()
+	f.queueInvite(t, 1)
 
 	m := &mail{err: errors.New("smtp down")}
 	p := f.poller(Senders{Email: m.send})
@@ -446,12 +479,7 @@ func TestAPanickingSenderDoesNotBlockTheQueue(t *testing.T) {
 	ctx := context.Background()
 	f.q.EnqueueDiscovered(ctx, disc(1))
 	f.q.EnqueueDiscovered(ctx, disc(2))
-	f.db.Exec(`UPDATE events SET purchased = 1, invite_status = 'pending' WHERE id = 2`)
-	tx, _ := f.db.Begin()
-	if err := outbox.EnqueueInvite(ctx, tx, 2, f.clk.now()); err != nil {
-		t.Fatal(err)
-	}
-	tx.Commit()
+	f.queueInvite(t, 2)
 
 	var sent []int64
 	send := func(_ context.Context, d event.Discovered) (string, error) {
@@ -470,18 +498,22 @@ func TestAPanickingSenderDoesNotBlockTheQueue(t *testing.T) {
 		f.clk.add(24 * time.Hour)
 	}
 
-	r := f.rows(t, 1, "telegram")[0]
-	if r.status != "failed" || r.attempts != outbox.MaxAttempts || r.next != "" {
-		t.Errorf("panicking row = %+v, want parked as failed after %d attempts", r, outbox.MaxAttempts)
-	}
-	if r.err != "sender panicked (string)" {
-		t.Errorf("error = %q, want the generic panic reason without the value", r.err)
-	}
+	assertParkedByPanics(t, f.rows(t, 1, "telegram")[0])
 	if got := f.rows(t, 2, "telegram"); len(got) != 1 || got[0].status != "sent" || fmt.Sprint(sent) != "[2]" {
 		t.Errorf("later Telegram row %+v, sent %v; want it delivered once", got, sent)
 	}
 	if got := f.rows(t, 2, "email"); len(got) != 1 || got[0].status != "sent" || len(m.sent) != 1 {
 		t.Errorf("later email row %+v, sent %v; want it delivered once", got, m.sent)
+	}
+}
+
+func assertParkedByPanics(t *testing.T, r nrow) {
+	t.Helper()
+	if r.status != "failed" || r.attempts != outbox.MaxAttempts || r.next != "" {
+		t.Errorf("panicking row = %+v, want parked as failed after %d attempts", r, outbox.MaxAttempts)
+	}
+	if r.err != "sender panicked (string)" {
+		t.Errorf("error = %q, want the generic panic reason without the value", r.err)
 	}
 }
 
@@ -500,12 +532,7 @@ func TestAPanicsStoredReasonIsGeneric(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
-			ctx := context.Background()
-			f.q.EnqueueDiscovered(ctx, disc(1))
-			send := func(context.Context, event.Discovered) (string, error) { panic(tc.value) }
-			if _, err := f.poller(Senders{Telegram: send}).pass(ctx); err != nil {
-				t.Fatalf("pass: %v", err)
-			}
+			f.passWithPanickingTelegram(t, tc.value)
 			r := f.rows(t, 1, "telegram")[0]
 			if r.status != "pending" || r.attempts != 1 || r.next == "" {
 				t.Fatalf("row = %+v, want a failed attempt scheduled for retry", r)
@@ -530,12 +557,7 @@ func TestAPanicsValueIsNotStored(t *testing.T) {
 			f := newFixture(t)
 			ctx := context.Background()
 			f.q.EnqueueDiscovered(ctx, disc(1))
-			f.db.Exec(`UPDATE events SET purchased = 1, invite_status = 'pending' WHERE id = 1`)
-			tx, _ := f.db.Begin()
-			if err := outbox.EnqueueInvite(ctx, tx, 1, f.clk.now()); err != nil {
-				t.Fatal(err)
-			}
-			tx.Commit()
+			f.queueInvite(t, 1)
 			// The next attempt is the last: both rows are parked with the reason.
 			f.db.Exec(`UPDATE notifications SET attempts = ?`, outbox.MaxAttempts-1)
 
@@ -549,22 +571,25 @@ func TestAPanicsValueIsNotStored(t *testing.T) {
 				if r.status != "failed" || !strings.HasPrefix(r.err, "sender panicked") {
 					t.Errorf("%s row = %+v, want parked with the panic reason", ch, r)
 				}
-				for _, secret := range []string{"secret", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "smtp://", "123456%3"} {
-					if strings.Contains(r.err, secret) {
-						t.Errorf("%s row error %q holds %q", ch, r.err, secret)
-					}
-				}
+				assertNoSecrets(t, ch+" row error", r.err)
 			}
 			s, e := f.invite(t, 1)
 			if s != "failed" || !strings.HasPrefix(e, "sender panicked") {
 				t.Errorf("invite = %q / %q, want failed with the panic reason", s, e)
 			}
-			for _, secret := range []string{"secret", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "smtp://", "123456%3"} {
-				if strings.Contains(e, secret) {
-					t.Errorf("invite_error %q holds %q", e, secret)
-				}
-			}
+			assertNoSecrets(t, "invite_error", e)
 		})
+	}
+}
+
+// assertNoSecrets fails if text holds any of the credentials the panic
+// values above carry.
+func assertNoSecrets(t *testing.T, what, text string) {
+	t.Helper()
+	for _, secret := range []string{"secret", "AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "smtp://", "123456%3"} {
+		if strings.Contains(text, secret) {
+			t.Errorf("%s %q holds %q", what, text, secret)
+		}
 	}
 }
 
@@ -588,12 +613,7 @@ func TestAPanicsLoggedValueIsRedactedAndBounded(t *testing.T) {
 			t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
 			f := newFixture(t)
-			ctx := context.Background()
-			f.q.EnqueueDiscovered(ctx, disc(1))
-			send := func(context.Context, event.Discovered) (string, error) { panic(tc.value) }
-			if _, err := f.poller(Senders{Telegram: send}).pass(ctx); err != nil {
-				t.Fatalf("pass: %v", err)
-			}
+			f.passWithPanickingTelegram(t, tc.value)
 			var line string
 			for _, l := range strings.Split(buf.String(), "\n") {
 				if strings.Contains(l, "sender panicked") {

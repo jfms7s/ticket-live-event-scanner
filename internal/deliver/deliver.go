@@ -129,15 +129,7 @@ type row struct {
 // ProcessDue sends every notification that is due, up to BatchSize, and
 // returns how many it took.
 func (p *Poller) ProcessDue(ctx context.Context) (int, error) {
-	// Only rows of enabled channels are taken: a disabled channel's rows must
-	// neither fill the batch nor keep the poller spinning.
-	var channels []any
-	if p.Senders.Telegram != nil {
-		channels = append(channels, outbox.ChannelTelegram)
-	}
-	if p.Senders.Email != nil {
-		channels = append(channels, outbox.ChannelEmail)
-	}
+	channels := p.enabledChannels()
 	if len(channels) == 0 {
 		p.warnDisabled(outbox.ChannelTelegram)
 		return 0, nil
@@ -148,30 +140,10 @@ func (p *Poller) ProcessDue(ctx context.Context) (int, error) {
 	if p.Senders.Email == nil {
 		p.warnDisabled(outbox.ChannelEmail)
 	}
-	args := append([]any{outbox.Format(p.Now())}, channels...)
-	args = append(args, p.BatchSize)
-	rows, err := p.DB.QueryContext(ctx, `
-		SELECT id, event_id, channel, attempts FROM notifications
-		WHERE status = 'pending' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?
-		  AND channel IN (`+strings.TrimSuffix(strings.Repeat("?,", len(channels)), ",")+`)
-		ORDER BY id LIMIT ?`, args...)
+	due, err := p.selectDue(ctx, channels)
 	if err != nil {
-		return 0, fmt.Errorf("select due notifications: %w", err)
-	}
-	var due []row
-	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.id, &r.eventID, &r.channel, &r.attempts); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("scan: %w", err)
-		}
-		due = append(due, r)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
 		return 0, err
 	}
-	rows.Close()
 
 	n := 0
 	for _, r := range due {
@@ -182,6 +154,48 @@ func (p *Poller) ProcessDue(ctx context.Context) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+// enabledChannels lists the channels that have a sender. Only their rows
+// are taken: a disabled channel's rows must neither fill the batch nor keep
+// the poller spinning.
+func (p *Poller) enabledChannels() []any {
+	var channels []any
+	if p.Senders.Telegram != nil {
+		channels = append(channels, outbox.ChannelTelegram)
+	}
+	if p.Senders.Email != nil {
+		channels = append(channels, outbox.ChannelEmail)
+	}
+	return channels
+}
+
+// selectDue reads up to BatchSize due rows of the given channels, oldest
+// first.
+func (p *Poller) selectDue(ctx context.Context, channels []any) ([]row, error) {
+	args := append([]any{outbox.Format(p.Now())}, channels...)
+	args = append(args, p.BatchSize)
+	rows, err := p.DB.QueryContext(ctx, `
+		SELECT id, event_id, channel, attempts FROM notifications
+		WHERE status = 'pending' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?
+		  AND channel IN (`+strings.TrimSuffix(strings.Repeat("?,", len(channels)), ",")+`)
+		ORDER BY id LIMIT ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("select due notifications: %w", err)
+	}
+	defer rows.Close()
+	var due []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.eventID, &r.channel, &r.attempts); err != nil {
+			return nil, fmt.Errorf("scan: %w", err)
+		}
+		due = append(due, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return due, nil
 }
 
 // process makes one attempt at r.
