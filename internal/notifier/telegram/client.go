@@ -104,19 +104,26 @@ func post(ctx context.Context, client *http.Client, apiBaseURL, method string, d
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return "", rateLimited(body)
 	}
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		statusErr := redactToken(fmt.Errorf("telegram API returned %d: %s", resp.StatusCode, string(body)), apiBaseURL)
-		// Only Telegram's own ok=false answer says the message was not sent.
-		// A 5xx (Telegram's front end or a proxy timing out on the request)
-		// or a reply that is not Telegram's JSON says nothing about it.
-		if resp.StatusCode >= 500 || !refused(body) {
-			return "", fmt.Errorf("%w: %w", ErrDeliveryUnknown, statusErr)
-		}
-		return "", statusErr
+		return "", statusFailure(resp.StatusCode, body, apiBaseURL)
 	}
+	return parseMessageID(body)
+}
 
-	// Parse Telegram API response
+// statusFailure is the error for a non-2xx, non-429 reply.
+func statusFailure(status int, body []byte, apiBaseURL string) error {
+	statusErr := redactToken(fmt.Errorf("telegram API returned %d: %s", status, string(body)), apiBaseURL)
+	// Only Telegram's own ok=false answer says the message was not sent.
+	// A 5xx (Telegram's front end or a proxy timing out on the request)
+	// or a reply that is not Telegram's JSON says nothing about it.
+	if status >= 500 || !refused(body) {
+		return fmt.Errorf("%w: %w", ErrDeliveryUnknown, statusErr)
+	}
+	return statusErr
+}
+
+// parseMessageID reads the message_id out of a 2xx Bot API reply.
+func parseMessageID(body []byte) (string, error) {
 	var telegramResp struct {
 		OK     bool `json:"ok"`
 		Error  int  `json:"error_code"`
@@ -134,7 +141,6 @@ func post(ctx context.Context, client *http.Client, apiBaseURL, method string, d
 	// ok=false is Telegram's answer that the request failed and the message
 	// was not sent: a known failure.
 	if !telegramResp.OK {
-		// Extract error message if available
 		if telegramResp.Error != 0 {
 			return "", fmt.Errorf("telegram error code %d", telegramResp.Error)
 		}
