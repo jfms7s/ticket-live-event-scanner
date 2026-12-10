@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -142,6 +143,17 @@ func TestSummaryLatestIsTheNewestRunPerHub(t *testing.T) {
 	if aveiro.HubID != 1 || maia.HubID != 2 {
 		t.Fatalf("Latest order = %d, %d, want by slug (aveiro, maia)", aveiro.HubID, maia.HubID)
 	}
+	checkFailedHub(t, maia)
+	if aveiro.Failed() || aveiro.UpcomingSessions != 3 {
+		t.Errorf("aveiro = %+v, want ok with 3 upcoming", aveiro)
+	}
+	checkNewestFirst(t, sum.Runs, 3)
+}
+
+// checkFailedHub asserts hub 2's status: newest run failed, last success is
+// the t0 run.
+func checkFailedHub(t *testing.T, maia HubStatus) {
+	t.Helper()
 	if !maia.Failed() || maia.StartedAt != t0.Add(time.Hour) {
 		t.Errorf("maia newest = %+v, want the failed run at t0+1h", maia.Record)
 	}
@@ -151,15 +163,16 @@ func TestSummaryLatestIsTheNewestRunPerHub(t *testing.T) {
 	if maia.UpcomingSessions != 4 {
 		t.Errorf("maia UpcomingSessions = %d, want 4 from its last success", maia.UpcomingSessions)
 	}
-	if aveiro.Failed() || aveiro.UpcomingSessions != 3 {
-		t.Errorf("aveiro = %+v, want ok with 3 upcoming", aveiro)
-	}
+}
 
-	if len(sum.Runs) != 3 {
-		t.Fatalf("Runs has %d records, want the limit 3", len(sum.Runs))
+// checkNewestFirst asserts runs holds want records, from t0+1h down to t0.
+func checkNewestFirst(t *testing.T, runs []Record, want int) {
+	t.Helper()
+	if len(runs) != want {
+		t.Fatalf("Runs has %d records, want the limit %d", len(runs), want)
 	}
-	if !sum.Runs[0].StartedAt.Equal(t0.Add(time.Hour)) || !sum.Runs[2].StartedAt.Equal(t0) {
-		t.Errorf("Runs not newest first: %v .. %v", sum.Runs[0].StartedAt, sum.Runs[2].StartedAt)
+	if !runs[0].StartedAt.Equal(t0.Add(time.Hour)) || !runs[want-1].StartedAt.Equal(t0) {
+		t.Errorf("Runs not newest first: %v .. %v", runs[0].StartedAt, runs[want-1].StartedAt)
 	}
 }
 
@@ -374,39 +387,183 @@ func TestLastSuccessAfterTwoDaysOfFailures(t *testing.T) {
 	}
 }
 
-// The SQL store is a drop-in for the Reader and for Write, and forgets
-// records older than the retention.
-func TestSQLStoreWritesAndReadsAndExpires(t *testing.T) {
+// newSQLStore opens a scraper_runs table in a temp database; the returned
+// clock pointer moves the store's notion of now.
+func newSQLStore(t *testing.T) (SQLStore, *time.Time) {
+	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+t.TempDir()+"/r.db")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	if _, err := db.Exec(`CREATE TABLE scraper_runs (key TEXT PRIMARY KEY, value TEXT NOT NULL, created_at TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	now := t0
-	store := SQLStore{DB: db, Now: func() time.Time { return now }}
+	return SQLStore{DB: db, Now: func() time.Time { return now }}, &now
+}
+
+// The SQL store is a drop-in for the Reader and for Write, and forgets
+// records older than the retention.
+func TestSQLStoreWritesAndReadsAndExpires(t *testing.T) {
+	ctx := context.Background()
+	store, now := newSQLStore(t)
 
 	old := rec(1, 0, 3, "")
-	if err := Write(context.Background(), store, []Record{old}); err != nil {
+	if err := Write(ctx, store, []Record{old}); err != nil {
 		t.Fatal(err)
 	}
-	now = t0.Add(9 * 24 * time.Hour) // past the retention of the first record
+	*now = t0.Add(9 * 24 * time.Hour) // past the retention of the first record
 	fresh := rec(1, 9*24, 2, "")
-	if err := Write(context.Background(), store, []Record{fresh}); err != nil {
+	if err := Write(ctx, store, []Record{fresh}); err != nil {
 		t.Fatal(err)
 	}
 
-	keys, err := store.Keys(context.Background())
+	keys, err := store.Keys(ctx)
 	if err != nil || len(keys) != 1 || keys[0] != Key(fresh) {
 		t.Fatalf("keys = %v, %v; want only the fresh record", keys, err)
 	}
-	if _, ok, _ := store.Get(context.Background(), Key(old)); ok {
+	if _, ok, _ := store.Get(ctx, Key(old)); ok {
 		t.Error("the expired record is still readable")
 	}
-	sum, err := NewReader(store).Summary(context.Background(), 10)
+	sum, err := NewReader(store).Summary(ctx, 10)
 	if err != nil || len(sum.Latest) != 1 || sum.Latest[0].UpcomingSessions != 2 {
 		t.Errorf("summary = %+v, %v", sum, err)
+	}
+}
+
+func TestSQLStoreUsesTheWallClockByDefault(t *testing.T) {
+	store, _ := newSQLStore(t)
+	store.Now = nil
+	r := rec(1, 0, 1, "")
+	r.StartedAt = time.Now()
+	if err := Write(context.Background(), store, []Record{r}); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := store.Keys(context.Background())
+	if err != nil || len(keys) != 1 {
+		t.Errorf("keys = %v, %v; want the record just written", keys, err)
+	}
+}
+
+func TestSQLStoreReportsDatabaseErrors(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newSQLStore(t)
+	store.DB.Close()
+
+	if err := store.Put(ctx, "1.2", []byte("{}")); err == nil {
+		t.Error("Put on a closed database = nil error")
+	}
+	if _, err := store.Keys(ctx); err == nil {
+		t.Error("Keys on a closed database = nil error")
+	}
+	if _, _, err := store.Get(ctx, "1.2"); err == nil {
+		t.Error("Get on a closed database = nil error")
+	}
+}
+
+func TestSQLStorePutReportsAFailedExpiry(t *testing.T) {
+	store, _ := newSQLStore(t)
+	// The insert still works but the expiry DELETE is blocked by a trigger.
+	if _, err := store.DB.Exec(`CREATE TRIGGER no_delete BEFORE DELETE ON scraper_runs BEGIN SELECT RAISE(ABORT, 'no deletes'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec(`INSERT INTO scraper_runs VALUES ('0.0', '{}', '2000-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	err := store.Put(context.Background(), "1.2", []byte("{}"))
+	if err == nil || !strings.Contains(err.Error(), "expire old run records") {
+		t.Errorf("Put error = %v, want the wrapped expiry failure", err)
+	}
+}
+
+func TestSQLStoreKeysReportsAScanError(t *testing.T) {
+	store, _ := newSQLStore(t)
+	// A NULL key cannot be scanned into a string.
+	if _, err := store.DB.Exec(`DROP TABLE scraper_runs`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec(`CREATE TABLE scraper_runs (key TEXT, value TEXT, created_at TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB.Exec(`INSERT INTO scraper_runs VALUES (NULL, 'v', '2026-11-03T10:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Keys(context.Background()); err == nil {
+		t.Error("Keys over a NULL key = nil error, want the scan error")
+	}
+}
+
+// failingSink fails every Put whose key is in bad.
+type failingSink struct {
+	bad  map[string]bool
+	puts []string
+}
+
+func (f *failingSink) Put(_ context.Context, key string, _ []byte) error {
+	if f.bad[key] {
+		return errors.New("disk full")
+	}
+	f.puts = append(f.puts, key)
+	return nil
+}
+
+func TestWriteCarriesOnPastAFailedPut(t *testing.T) {
+	first, second := rec(1, 0, 1, ""), rec(2, 0, 1, "")
+	sink := &failingSink{bad: map[string]bool{Key(first): true}}
+	err := Write(context.Background(), sink, []Record{first, second})
+	if err == nil || !strings.Contains(err.Error(), "put run record "+Key(first)) {
+		t.Errorf("Write error = %v, want the failed put of the first record", err)
+	}
+	if len(sink.puts) != 1 || sink.puts[0] != Key(second) {
+		t.Errorf("stored keys = %v, want the second record stored anyway", sink.puts)
+	}
+}
+
+// flakyKV fails Get from the n-th call on.
+type flakyKV struct {
+	*memKV
+	failFrom int
+}
+
+func (f *flakyKV) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	f.memKV.mu.Lock()
+	n := f.memKV.gets + 1
+	f.memKV.mu.Unlock()
+	if n >= f.failFrom {
+		return nil, false, errors.New("database is locked")
+	}
+	return f.memKV.Get(ctx, key)
+}
+
+func TestReaderReportsAGetFailureAtEveryStage(t *testing.T) {
+	build := func() *memKV {
+		kv := newMemKV()
+		write(t, kv, rec(1, 0, 1, ""), rec(1, 1, 0, "boom"), rec(9, -5, 1, ""))
+		return kv
+	}
+	ctx := context.Background()
+	// Summary: Get 1 is hubStatus's newest, 2 its walk past the failed run,
+	// 3 the runs list reaching the stale hub (the rest is cached by then).
+	for _, failFrom := range []int{1, 2, 3} {
+		if _, err := NewReader(&flakyKV{build(), failFrom}).Summary(ctx, 5); err == nil {
+			t.Errorf("Summary with Get failing from call %d = nil error", failFrom)
+		}
+	}
+	if _, err := NewReader(&flakyKV{build(), 1}).Since(ctx, t0); err == nil {
+		t.Error("Since with a failing Get = nil error")
+	}
+}
+
+func TestSummarySkipsAHubWhoseNewestRecordExpired(t *testing.T) {
+	kv := newMemKV()
+	write(t, kv, rec(1, 0, 1, ""), rec(2, 0, 1, ""))
+	kv.vals[Key(rec(1, 0, 1, ""))] = []byte("not json")
+	sum, err := NewReader(kv).Summary(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.Latest) != 1 || sum.Latest[0].HubID != 2 || len(sum.Runs) != 1 {
+		t.Errorf("Summary = %+v, want only hub 2", sum)
 	}
 }
