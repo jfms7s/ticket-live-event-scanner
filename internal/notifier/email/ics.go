@@ -36,29 +36,9 @@ func BuildICS(p event.Purchased, organizer string, attendees []string) (string, 
 		return "", fmt.Errorf("event %d: event_date is required to build an ics attachment", p.EventID)
 	}
 
-	loc, err := time.LoadLocation("Europe/Lisbon")
+	dtstart, dtend, err := icsTimes(p)
 	if err != nil {
-		return "", fmt.Errorf("load Europe/Lisbon location: %w", err)
-	}
-
-	var dtstart, dtend string
-	if start, err := time.ParseInLocation(icsDateTimeLayout, p.EventDate, loc); err == nil {
-		end := start.Add(defaultEventDuration)
-		dtstart = "DTSTART:" + start.UTC().Format(icsUTCLayout)
-		dtend = "DTEND:" + end.UTC().Format(icsUTCLayout)
-	} else if day, err := time.ParseInLocation(icsDateLayout, p.EventDate, loc); err == nil {
-		dtstart = "DTSTART;VALUE=DATE:" + day.Format(icsDateOnlyLayout)
-		dtend = "DTEND;VALUE=DATE:" + day.AddDate(0, 0, 1).Format(icsDateOnlyLayout)
-	} else {
-		return "", fmt.Errorf("event %d: invalid event_date %q: expected %q or %q", p.EventID, p.EventDate, icsDateTimeLayout, icsDateLayout)
-	}
-
-	description := p.Category
-	if p.URL != "" {
-		if description != "" {
-			description += "\n"
-		}
-		description += p.URL
+		return "", err
 	}
 
 	lines := []string{
@@ -76,8 +56,48 @@ func BuildICS(p event.Purchased, organizer string, attendees []string) (string, 
 		"STATUS:CONFIRMED",
 		"SUMMARY:" + icsEscape(p.Title),
 	}
+	lines = append(lines, icsOptionalLines(p, organizer)...)
+	for _, attendee := range attendees {
+		lines = append(lines, "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:"+attendee)
+	}
+	lines = append(lines, "END:VEVENT", "END:VCALENDAR")
+
+	for i, line := range lines {
+		lines[i] = icsFold(line)
+	}
+	return strings.Join(lines, "\r\n") + "\r\n", nil
+}
+
+// icsTimes returns the DTSTART and DTEND content lines for p.EventDate:
+// a timed event in Europe/Lisbon, or an all-day event when date-only.
+func icsTimes(p event.Purchased) (dtstart, dtend string, err error) {
+	loc, err := time.LoadLocation("Europe/Lisbon")
+	if err != nil {
+		return "", "", fmt.Errorf("load Europe/Lisbon location: %w", err)
+	}
+	if start, err := time.ParseInLocation(icsDateTimeLayout, p.EventDate, loc); err == nil {
+		end := start.Add(defaultEventDuration)
+		return "DTSTART:" + start.UTC().Format(icsUTCLayout), "DTEND:" + end.UTC().Format(icsUTCLayout), nil
+	}
+	if day, err := time.ParseInLocation(icsDateLayout, p.EventDate, loc); err == nil {
+		return "DTSTART;VALUE=DATE:" + day.Format(icsDateOnlyLayout), "DTEND;VALUE=DATE:" + day.AddDate(0, 0, 1).Format(icsDateOnlyLayout), nil
+	}
+	return "", "", fmt.Errorf("event %d: invalid event_date %q: expected %q or %q", p.EventID, p.EventDate, icsDateTimeLayout, icsDateLayout)
+}
+
+// icsOptionalLines returns the LOCATION, DESCRIPTION, URL and ORGANIZER
+// lines, each only when its source field is set.
+func icsOptionalLines(p event.Purchased, organizer string) []string {
+	var lines []string
 	if p.Venue != "" {
 		lines = append(lines, "LOCATION:"+icsEscape(p.Venue))
+	}
+	description := p.Category
+	if p.URL != "" {
+		if description != "" {
+			description += "\n"
+		}
+		description += p.URL
 	}
 	if description != "" {
 		lines = append(lines, "DESCRIPTION:"+icsEscape(description))
@@ -88,15 +108,7 @@ func BuildICS(p event.Purchased, organizer string, attendees []string) (string, 
 	if organizer != "" {
 		lines = append(lines, "ORGANIZER:mailto:"+organizer)
 	}
-	for _, attendee := range attendees {
-		lines = append(lines, "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:"+attendee)
-	}
-	lines = append(lines, "END:VEVENT", "END:VCALENDAR")
-
-	for i, line := range lines {
-		lines[i] = icsFold(line)
-	}
-	return strings.Join(lines, "\r\n") + "\r\n", nil
+	return lines
 }
 
 // icsEscaper escapes TEXT values per RFC 5545 §3.3.11. Line breaks

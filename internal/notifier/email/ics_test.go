@@ -25,32 +25,21 @@ func TestBuildICS(t *testing.T) {
 		}
 
 		// 21:00 Europe/Lisbon in March (WET/UTC+0 before DST switch on 2026-03-29) -> 21:00Z
-		if !strings.Contains(ics, "DTSTART:20260315T210000Z") {
-			t.Errorf("expected DTSTART:20260315T210000Z, got:\n%s", ics)
-		}
-		if !strings.Contains(ics, "DTEND:20260315T230000Z") {
-			t.Errorf("expected DTEND:20260315T230000Z (2h default duration), got:\n%s", ics)
-		}
-		if !strings.Contains(ics, "UID:event-42@ticket-live-event-scanner") {
-			t.Errorf("expected stable UID, got:\n%s", ics)
-		}
-		if !strings.Contains(ics, "SUMMARY:Test Concert") {
-			t.Errorf("expected SUMMARY, got:\n%s", ics)
-		}
-		if !strings.Contains(ics, "LOCATION:Coliseu") {
-			t.Errorf("expected LOCATION, got:\n%s", ics)
-		}
-		if !strings.Contains(ics, "METHOD:REQUEST") {
-			t.Errorf("expected METHOD:REQUEST so clients render it as an invite, got:\n%s", ics)
-		}
-		if !strings.Contains(ics, "ORGANIZER:mailto:noreply@example.com") {
-			t.Errorf("expected ORGANIZER, got:\n%s", ics)
-		}
-		if !strings.Contains(icsUnfold(ics), "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:a@example.com") {
-			t.Errorf("expected ATTENDEE for a@example.com, got:\n%s", ics)
-		}
-		if !strings.Contains(icsUnfold(ics), "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:b@example.com") {
-			t.Errorf("expected ATTENDEE for b@example.com, got:\n%s", ics)
+		unfolded := icsUnfold(ics)
+		for _, want := range []string{
+			"DTSTART:20260315T210000Z",
+			"DTEND:20260315T230000Z", // 2h default duration
+			"UID:event-42@ticket-live-event-scanner",
+			"SUMMARY:Test Concert",
+			"LOCATION:Coliseu",
+			"METHOD:REQUEST", // so clients render it as an invite
+			"ORGANIZER:mailto:noreply@example.com",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:a@example.com",
+			"ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:b@example.com",
+		} {
+			if !strings.Contains(unfolded, want) {
+				t.Errorf("expected %q, got:\n%s", want, ics)
+			}
 		}
 	})
 
@@ -132,6 +121,18 @@ func TestBuildICSNoBareCRAndFoldedLines(t *testing.T) {
 		t.Fatalf("BuildICS() error = %v", err)
 	}
 
+	assertWellFormedLines(t, ics)
+	assertOneProperty(t, ics, "SUMMARY:", "LOCATION:", "DTSTART:")
+	unfolded := icsUnfold(ics)
+	if !strings.Contains(unfolded, `SUMMARY:EvilSUMMARY:x\nDTSTART:19700101T000000Z `+strings.Repeat("Ã", 100)) {
+		t.Errorf("unfolded SUMMARY not as expected:\n%s", unfolded)
+	}
+}
+
+// assertWellFormedLines checks CRLF termination, no bare CR/LF, the
+// 75-octet limit and that no UTF-8 sequence was split.
+func assertWellFormedLines(t *testing.T, ics string) {
+	t.Helper()
 	if !strings.HasSuffix(ics, "\r\n") {
 		t.Fatalf("ics does not end with CRLF")
 	}
@@ -146,11 +147,14 @@ func TestBuildICSNoBareCRAndFoldedLines(t *testing.T) {
 			t.Errorf("line %d splits a UTF-8 sequence: %q", i, line)
 		}
 	}
+}
 
-	// Unfolding (RFC 5545 §3.1) must give back exactly one SUMMARY,
-	// LOCATION and DTSTART property.
+// assertOneProperty checks that, once unfolded (RFC 5545 §3.1), each prop
+// appears on exactly one line.
+func assertOneProperty(t *testing.T, ics string, props ...string) {
+	t.Helper()
 	unfolded := icsUnfold(ics)
-	for _, prop := range []string{"SUMMARY:", "LOCATION:", "DTSTART:"} {
+	for _, prop := range props {
 		n := 0
 		for _, line := range strings.Split(unfolded, "\r\n") {
 			if strings.HasPrefix(line, prop) {
@@ -160,9 +164,6 @@ func TestBuildICSNoBareCRAndFoldedLines(t *testing.T) {
 		if n != 1 {
 			t.Errorf("got %d %s lines after unfolding, want 1:\n%s", n, prop, ics)
 		}
-	}
-	if !strings.Contains(unfolded, `SUMMARY:EvilSUMMARY:x\nDTSTART:19700101T000000Z `+strings.Repeat("Ã", 100)) {
-		t.Errorf("unfolded SUMMARY not as expected:\n%s", unfolded)
 	}
 }
 
