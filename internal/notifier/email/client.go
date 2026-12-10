@@ -207,26 +207,49 @@ func smtpSession(ctx context.Context, cfg SMTPConfig, to []string, msg []byte) e
 	if err := client.Hello("localhost"); err != nil {
 		return fmt.Errorf("EHLO: %w", err)
 	}
+	if err := secureSession(client, cfg); err != nil {
+		return err
+	}
+	if err := authenticate(client, cfg); err != nil {
+		return err
+	}
+	return deliverMessage(client, cfg.From, to, msg)
+}
 
+// secureSession upgrades the connection with STARTTLS when the server
+// offers it, and otherwise refuses to go on unless cfg.AllowPlaintext.
+func secureSession(client *smtp.Client, cfg SMTPConfig) error {
 	if ok, _ := client.Extension("STARTTLS"); ok {
 		if err := client.StartTLS(&tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}); err != nil {
 			return fmt.Errorf("starttls: %w", err)
 		}
-	} else if !cfg.AllowPlaintext {
+		return nil
+	}
+	if !cfg.AllowPlaintext {
 		return fmt.Errorf("smtp server %s does not offer STARTTLS (set SMTP_ALLOW_PLAINTEXT to send in cleartext)", cfg.Host)
 	}
+	return nil
+}
 
-	if cfg.Username != "" {
-		if ok, _ := client.Extension("AUTH"); !ok {
-			return fmt.Errorf("smtp server %s does not offer AUTH but credentials are configured", cfg.Host)
-		}
-		auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
-		if err := client.Auth(auth); err != nil {
-			return fmt.Errorf("smtp auth: %w", err)
-		}
+// authenticate logs in when credentials are configured, and refuses to go
+// on unauthenticated when the server doesn't offer AUTH.
+func authenticate(client *smtp.Client, cfg SMTPConfig) error {
+	if cfg.Username == "" {
+		return nil
 	}
+	if ok, _ := client.Extension("AUTH"); !ok {
+		return fmt.Errorf("smtp server %s does not offer AUTH but credentials are configured", cfg.Host)
+	}
+	auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
+	if err := client.Auth(auth); err != nil {
+		return fmt.Errorf("smtp auth: %w", err)
+	}
+	return nil
+}
 
-	if err := client.Mail(cfg.From); err != nil {
+// deliverMessage runs MAIL FROM, RCPT TO, DATA and QUIT for msg.
+func deliverMessage(client *smtp.Client, from string, to []string, msg []byte) error {
+	if err := client.Mail(from); err != nil {
 		return fmt.Errorf("MAIL FROM: %w", err)
 	}
 	for _, addr := range to {

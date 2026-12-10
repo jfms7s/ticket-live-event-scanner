@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 )
 
 // fakeSMTP is a minimal scripted SMTP server on 127.0.0.1 for one
@@ -18,6 +20,9 @@ type fakeSMTP struct {
 	caps   []string
 	silent bool
 	hangup bool // close the connection on EHLO
+	// replies overrides the answer to a verb (upper case), e.g.
+	// "MAIL": "550 no". "DATA-END" overrides the reply after the body.
+	replies map[string]string
 
 	mu   sync.Mutex
 	cmds []string
@@ -76,9 +81,7 @@ func (s *fakeSMTP) serve() {
 			return
 		}
 		line = strings.TrimRight(line, "\r\n")
-		s.mu.Lock()
-		s.cmds = append(s.cmds, line)
-		s.mu.Unlock()
+		s.record(line)
 		if s.silent {
 			continue // read and never answer
 		}
@@ -86,46 +89,79 @@ func (s *fakeSMTP) serve() {
 			return
 		}
 		verb := strings.ToUpper(strings.SplitN(line, " ", 2)[0])
-		switch verb {
-		case "EHLO", "HELO":
-			if len(s.caps) == 0 {
-				reply("250 fake")
-				continue
-			}
-			reply("250-fake")
-			for i, c := range s.caps {
-				if i == len(s.caps)-1 {
-					reply("250 " + c)
-				} else {
-					reply("250-" + c)
-				}
-			}
-		case "MAIL", "RCPT", "RSET", "NOOP":
-			reply("250 OK")
-		case "DATA":
-			reply("354 go ahead")
-			var b strings.Builder
-			for {
-				l, err := r.ReadString('\n')
-				if err != nil {
-					return
-				}
-				if l == ".\r\n" {
-					break
-				}
-				b.WriteString(l)
-			}
-			s.mu.Lock()
-			s.data = b.String()
-			s.mu.Unlock()
-			reply("250 queued")
-		case "QUIT":
-			reply("221 bye")
+		if override, ok := s.replies[verb]; ok {
+			reply(override)
+			continue
+		}
+		if !s.handle(verb, r, reply) {
 			return
-		default:
-			reply("502 not implemented")
 		}
 	}
+}
+
+func (s *fakeSMTP) record(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cmds = append(s.cmds, line)
+}
+
+// handle answers one command and reports whether to keep serving.
+func (s *fakeSMTP) handle(verb string, r *bufio.Reader, reply func(string)) bool {
+	switch verb {
+	case "EHLO", "HELO":
+		s.replyCaps(reply)
+	case "MAIL", "RCPT", "RSET", "NOOP":
+		reply("250 OK")
+	case "AUTH":
+		reply("235 authenticated")
+	case "DATA":
+		return s.receiveData(r, reply)
+	case "QUIT":
+		reply("221 bye")
+		return false
+	default:
+		reply("502 not implemented")
+	}
+	return true
+}
+
+func (s *fakeSMTP) replyCaps(reply func(string)) {
+	if len(s.caps) == 0 {
+		reply("250 fake")
+		return
+	}
+	reply("250-fake")
+	for i, c := range s.caps {
+		if i == len(s.caps)-1 {
+			reply("250 " + c)
+		} else {
+			reply("250-" + c)
+		}
+	}
+}
+
+func (s *fakeSMTP) receiveData(r *bufio.Reader, reply func(string)) bool {
+	reply("354 go ahead")
+	var b strings.Builder
+	for {
+		l, err := r.ReadString('\n')
+		if err != nil {
+			return false
+		}
+		if l == ".\r\n" {
+			break
+		}
+		b.WriteString(l)
+	}
+	s.mu.Lock()
+	s.data = b.String()
+	s.mu.Unlock()
+	if end, ok := s.replies["DATA-END"]; ok {
+		reply(end)
+	} else {
+		reply("250 queued")
+	}
+	return true
 }
 
 func hasCommand(cmds []string, prefix string) bool {
@@ -245,4 +281,93 @@ func TestSendViaSMTPStopsOnContextCancel(t *testing.T) {
 	if ctx.Err() == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
 		t.Errorf("error %v does not say the context was cancelled", err)
 	}
+}
+
+// sendWith runs sendViaSMTP against a fake server with the given script
+// and returns its error.
+func sendWith(t *testing.T, srv *fakeSMTP, mutate func(*SMTPConfig)) error {
+	t.Helper()
+	cfg := srv.cfg()
+	cfg.AllowPlaintext = true
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	return sendViaSMTP(context.Background(), cfg, []string{"a@example.com"}, []byte("Subject: x\r\n\r\nbody\r\n"))
+}
+
+func TestSendViaSMTPErrorsAreWrappedPerStage(t *testing.T) {
+	withAuth := func(c *SMTPConfig) { c.Username, c.Password = "user", "pass" }
+	tests := []struct {
+		name    string
+		caps    []string
+		replies map[string]string
+		mutate  func(*SMTPConfig)
+		want    string
+	}{
+		{"starttls rejected", []string{"STARTTLS"}, map[string]string{"STARTTLS": "454 no tls"}, nil, "starttls:"},
+		{"auth rejected", []string{"AUTH PLAIN"}, map[string]string{"AUTH": "535 bad credentials"}, withAuth, "smtp auth:"},
+		{"mail from rejected", nil, map[string]string{"MAIL": "550 no"}, nil, "MAIL FROM:"},
+		{"rcpt rejected", nil, map[string]string{"RCPT": "550 no"}, nil, "RCPT TO a@example.com:"},
+		{"data rejected", nil, map[string]string{"DATA": "554 no"}, nil, "DATA:"},
+		{"body rejected", nil, map[string]string{"DATA-END": "554 spam"}, nil, "close data writer:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := serveFakeSMTP(t, &fakeSMTP{caps: tt.caps, replies: tt.replies})
+			err := sendWith(t, srv, tt.mutate)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want one containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestSendViaSMTPAuthenticatesWhenOffered(t *testing.T) {
+	srv := serveFakeSMTP(t, &fakeSMTP{caps: []string{"AUTH PLAIN"}})
+	err := sendWith(t, srv, func(c *SMTPConfig) { c.Username, c.Password = "user", "pass" })
+	// net/smtp refuses PLAIN over an unencrypted non-localhost link, but
+	// 127.0.0.1 is treated as local, so the login must go through.
+	if err != nil {
+		t.Fatalf("sendViaSMTP() error = %v", err)
+	}
+	if !hasCommand(srv.commands(), "AUTH PLAIN") {
+		t.Errorf("client never authenticated: %v", srv.commands())
+	}
+}
+
+func TestSendViaSMTPDialFailure(t *testing.T) {
+	srv := startFakeSMTP(t, nil, false)
+	cfg := srv.cfg()
+	srv.ln.Close()
+	err := sendViaSMTP(context.Background(), cfg, []string{"a@example.com"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "dial smtp server:") {
+		t.Fatalf("error = %v, want a dial error", err)
+	}
+}
+
+func TestSendCalendarEmailDeliversAndReturnsMessageID(t *testing.T) {
+	srv := startFakeSMTP(t, nil, false)
+	cfg := srv.cfg()
+	cfg.AllowPlaintext = true
+
+	id, err := SendCalendarEmail(context.Background(), cfg, []string{"a@example.com"}, testPurchased())
+	if err != nil {
+		t.Fatalf("SendCalendarEmail() error = %v", err)
+	}
+	if !strings.HasPrefix(id, "<event-") || !strings.Contains(srv.received(), "Message-ID: "+id) {
+		t.Errorf("message id %q not embedded in %q", id, srv.received())
+	}
+}
+
+func TestSendCalendarEmailWrapsSendErrors(t *testing.T) {
+	srv := startFakeSMTP(t, nil, false)
+	cfg := srv.cfg() // no AllowPlaintext, no STARTTLS offered
+	_, err := SendCalendarEmail(context.Background(), cfg, []string{"a@example.com"}, testPurchased())
+	if err == nil || !strings.Contains(err.Error(), "send calendar email for event") {
+		t.Fatalf("error = %v, want a wrapped send error", err)
+	}
+}
+
+func testPurchased() event.Purchased {
+	return event.Purchased{EventID: 9, Title: "Show", EventDate: "2026-03-15T21:00", URL: "https://example.com/e/9"}
 }
