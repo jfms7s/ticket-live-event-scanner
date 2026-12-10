@@ -43,4 +43,9 @@ describe('getLatestNotificationStatus', () => {
     const result = getLatestNotificationStatus(notifications);
     expect(result.status).toBe('failed');
   });
+
+  it('returns "none" when the newest notification has no string status', () => {
+    expect(getLatestNotificationStatus([null as never]).status).toBe('none');
+    expect(getLatestNotificationStatus([notification({ status: 5 as never })])).toEqual({ status: 'none', notif: null });
+  });
 });

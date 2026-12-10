@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { deleteEvent as apiDeleteEvent, retriggerEvent, setPurchased } from '../api/client';
-import type { Event } from '../types';
+import type { Event, Notification } from '../types';
 import { formatDate } from '../utils/format';
 import { getInviteBadge } from '../utils/invite';
 import { getLatestNotificationStatus } from '../utils/notifications';
@@ -8,6 +8,54 @@ import { removeConfirmText } from '../utils/remove';
 import { StatusBadge } from './StatusBadge';
 
 const STATUS_MESSAGE_MS = 3000;
+
+const ERROR_PREVIEW_CHARS = 50;
+
+function ErrorDetail({ error }: { error: string }) {
+  return (
+    <div className="notification-error-detail" title={error}>
+      Error: {error.substring(0, ERROR_PREVIEW_CHARS)}
+      {error.length > ERROR_PREVIEW_CHARS ? '...' : ''}
+    </div>
+  );
+}
+
+function NotificationCell({ status, notif }: { status: string; notif: Notification | null }) {
+  if (status === 'none') {
+    return <StatusBadge status="None yet" type="none" />;
+  }
+  return (
+    <div>
+      <StatusBadge status={status} type={status} />
+      {status === 'failed' && notif?.error && <ErrorDetail error={notif.error} />}
+    </div>
+  );
+}
+
+function InviteStatus({ invite }: { invite: NonNullable<ReturnType<typeof getInviteBadge>> }) {
+  return (
+    <div className="invite-status">
+      <StatusBadge status={invite.label} type={invite.type} />
+      {invite.error && <ErrorDetail error={invite.error} />}
+    </div>
+  );
+}
+
+function Thumbnail({ imageUrl }: { imageUrl: string | null }) {
+  const [failed, setFailed] = useState(false);
+  if (!imageUrl || failed) return null;
+  return <img src={imageUrl} alt="" loading="lazy" onError={() => setFailed(true)} />;
+}
+
+function TitleCell({ title, url }: { title: string; url: string }) {
+  const text = title || 'N/A';
+  if (!url) return <>{text}</>;
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer">
+      {text}
+    </a>
+  );
+}
 
 interface EventRowProps {
   event: Event;
@@ -17,7 +65,6 @@ interface EventRowProps {
 }
 
 export function EventRow({ event, onPurchasedChange, onDeleted, onError }: EventRowProps) {
-  const [imageFailed, setImageFailed] = useState(false);
   const [purchasedPending, setPurchasedPending] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
   const [retrigger, setRetrigger] = useState<{ busy: boolean; message: string; kind: 'loading' | 'success' | 'error' | '' }>({
@@ -76,19 +123,11 @@ export function EventRow({ event, onPurchasedChange, onDeleted, onError }: Event
   return (
     <tr>
       <td className="event-thumb">
-        {event.image_url && !imageFailed && (
-          <img src={event.image_url} alt="" loading="lazy" onError={() => setImageFailed(true)} />
-        )}
+        <Thumbnail imageUrl={event.image_url} />
       </td>
 
       <td className="event-title">
-        {event.url ? (
-          <a href={event.url} target="_blank" rel="noopener noreferrer">
-            {event.title || 'N/A'}
-          </a>
-        ) : (
-          event.title || 'N/A'
-        )}
+        <TitleCell title={event.title} url={event.url} />
       </td>
 
       <td className="event-venue">{event.venue || 'N/A'}</td>
@@ -100,19 +139,7 @@ export function EventRow({ event, onPurchasedChange, onDeleted, onError }: Event
       </td>
 
       <td>
-        {notifStatus === 'none' ? (
-          <StatusBadge status="None yet" type="none" />
-        ) : (
-          <div>
-            <StatusBadge status={notifStatus} type={notifStatus} />
-            {notifStatus === 'failed' && notif?.error && (
-              <div className="notification-error-detail" title={notif.error}>
-                Error: {notif.error.substring(0, 50)}
-                {notif.error.length > 50 ? '...' : ''}
-              </div>
-            )}
-          </div>
-        )}
+        <NotificationCell status={notifStatus} notif={notif} />
       </td>
 
       <td className="event-purchased">
@@ -122,17 +149,7 @@ export function EventRow({ event, onPurchasedChange, onDeleted, onError }: Event
           disabled={purchasedPending}
           onChange={handleTogglePurchased}
         />
-        {invite && (
-          <div className="invite-status">
-            <StatusBadge status={invite.label} type={invite.type} />
-            {invite.error && (
-              <div className="notification-error-detail" title={invite.error}>
-                Error: {invite.error.substring(0, 50)}
-                {invite.error.length > 50 ? '...' : ''}
-              </div>
-            )}
-          </div>
-        )}
+        {invite && <InviteStatus invite={invite} />}
       </td>
 
       <td>

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { addWatch, deleteEvent, fetchEvents, fetchRuns, updateWatch } from './client';
+import { addWatch, deleteEvent, fetchEvents, fetchRuns, fetchWatches, retriggerEvent, setPurchased, updateWatch } from './client';
 
 function stubFetch(response: Partial<Response>) {
   const fetchMock = vi.fn().mockResolvedValue(response);
@@ -77,5 +77,109 @@ describe('watch cap', () => {
     stubFetch({ ok: false, status: 429, json: async () => ({ error: 'too many requests, try again later' }) });
 
     await expect(addWatch('fado-hub-500', '')).rejects.toThrow('too many requests, try again later');
+  });
+});
+
+describe('mutating calls', () => {
+  const header = { 'X-Requested-With': 'ticket-scanner' };
+
+  it('retriggers with the custom header and accepts 202', async () => {
+    const fetchMock = stubFetch({ ok: true, status: 202 });
+
+    await expect(retriggerEvent(5)).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledWith('/api/events/5/retrigger', { method: 'POST', headers: header });
+  });
+
+  it('names a missing event on retrigger', async () => {
+    stubFetch({ ok: false, status: 404 });
+
+    await expect(retriggerEvent(5)).rejects.toThrow('Event not found');
+  });
+
+  it('reports other retrigger failures by status', async () => {
+    stubFetch({ ok: false, status: 500 });
+
+    await expect(retriggerEvent(5)).rejects.toThrow('Error: 500');
+  });
+
+  it('sets purchased with a JSON body and the custom header', async () => {
+    const fetchMock = stubFetch({ ok: true, status: 200 });
+
+    await setPurchased(5, true);
+    expect(fetchMock).toHaveBeenCalledWith('/api/events/5/purchased', {
+      method: 'PATCH',
+      headers: { ...header, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purchased: true }),
+    });
+  });
+
+  it('rejects when setting purchased fails', async () => {
+    stubFetch({ ok: false, status: 500 });
+
+    await expect(setPurchased(5, false)).rejects.toThrow('API error: 500');
+  });
+
+  it('sends the custom header when deleting, and rejects other failures', async () => {
+    const fetchMock = stubFetch({ ok: true, status: 204 });
+    await deleteEvent(5);
+    expect(fetchMock).toHaveBeenCalledWith('/api/events/5', { method: 'DELETE', headers: header });
+
+    stubFetch({ ok: false, status: 500 });
+    await expect(deleteEvent(5)).rejects.toThrow('API error: 500');
+  });
+});
+
+describe('watch calls', () => {
+  const header = { 'X-Requested-With': 'ticket-scanner' };
+
+  it('lists watches, treating a null body as none', async () => {
+    const fetchMock = stubFetch({ ok: true, status: 200, json: async () => null });
+
+    await expect(fetchWatches()).resolves.toEqual([]);
+    expect(fetchMock).toHaveBeenCalledWith('/api/watches', { signal: undefined });
+  });
+
+  it('rejects when listing watches fails', async () => {
+    stubFetch({ ok: false, status: 500 });
+
+    await expect(fetchWatches()).rejects.toThrow('API error: 500');
+  });
+
+  it('adds a watch with a JSON body and the custom header', async () => {
+    const watch = { slug: 'x-1' };
+    const fetchMock = stubFetch({ ok: true, status: 201, json: async () => watch });
+
+    await expect(addWatch('https://x', 'Label')).resolves.toBe(watch);
+    expect(fetchMock).toHaveBeenCalledWith('/api/watches', {
+      method: 'POST',
+      headers: { ...header, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://x', label: 'Label' }),
+    });
+  });
+
+  it('updates a watch by its encoded slug', async () => {
+    const watch = { slug: 'a/b' };
+    const fetchMock = stubFetch({ ok: true, status: 200, json: async () => watch });
+
+    await expect(updateWatch('a/b', { enabled: false })).resolves.toBe(watch);
+    expect(fetchMock).toHaveBeenCalledWith('/api/watches/a%2Fb', {
+      method: 'PATCH',
+      headers: { ...header, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+  });
+
+  it('falls back to the status when the error body has no message', async () => {
+    stubFetch({ ok: false, status: 502, json: async () => ({}) });
+    await expect(addWatch('u', '')).rejects.toThrow('API error: 502');
+
+    stubFetch({
+      ok: false,
+      status: 500,
+      json: async () => {
+        throw new SyntaxError('not json');
+      },
+    });
+    await expect(updateWatch('s', {})).rejects.toThrow('API error: 500');
   });
 });
