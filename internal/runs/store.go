@@ -123,29 +123,11 @@ func (r *Reader) Summary(ctx context.Context, limit int) (Summary, error) {
 		return cmp.Compare(a.hubID, b.hubID)
 	})
 
-	byHub := map[int64][]key{}
-	for _, k := range keys {
-		byHub[k.hubID] = append(byHub[k.hubID], k)
+	latest, err := r.latestStatuses(ctx, keys)
+	if err != nil {
+		return Summary{}, err
 	}
-	newest := keys[0].startMS
-	for _, hubKeys := range byHub {
-		if newest-hubKeys[0].startMS > currentWindow.Milliseconds() {
-			continue
-		}
-		status, ok, err := r.hubStatus(ctx, hubKeys)
-		if err != nil {
-			return Summary{}, err
-		}
-		if ok {
-			sum.Latest = append(sum.Latest, status)
-		}
-	}
-	slices.SortFunc(sum.Latest, func(a, b HubStatus) int {
-		if c := cmp.Compare(a.HubSlug, b.HubSlug); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.HubID, b.HubID)
-	})
+	sum.Latest = latest
 
 	for _, k := range keys {
 		if len(sum.Runs) >= limit {
@@ -160,6 +142,37 @@ func (r *Reader) Summary(ctx context.Context, limit int) (Summary, error) {
 		}
 	}
 	return sum, nil
+}
+
+// latestStatuses builds the status of every current hub, sorted by slug then
+// id. keys must be sorted newest first. A hub is current when its newest run
+// is within currentWindow of the newest run overall.
+func (r *Reader) latestStatuses(ctx context.Context, keys []key) ([]HubStatus, error) {
+	byHub := map[int64][]key{}
+	for _, k := range keys {
+		byHub[k.hubID] = append(byHub[k.hubID], k)
+	}
+	latest := []HubStatus{}
+	newest := keys[0].startMS
+	for _, hubKeys := range byHub {
+		if newest-hubKeys[0].startMS > currentWindow.Milliseconds() {
+			continue
+		}
+		status, ok, err := r.hubStatus(ctx, hubKeys)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			latest = append(latest, status)
+		}
+	}
+	slices.SortFunc(latest, func(a, b HubStatus) int {
+		if c := cmp.Compare(a.HubSlug, b.HubSlug); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.HubID, b.HubID)
+	})
+	return latest, nil
 }
 
 // Since returns every record of a run that started at or after since,
@@ -202,12 +215,9 @@ func (r *Reader) hubStatus(ctx context.Context, keys []key) (HubStatus, bool, er
 	}
 	status := HubStatus{Record: newest}
 
-	counting := true // still in the run of empty successes
-	// A CronJob retry is a second run in the same scheduled hour; count
-	// at most one empty run per hour so retries don't hasten the alert.
-	lastEmptyHour := int64(-1)
+	empties := emptyRunCounter{counting: true, lastHour: -1}
 	for i, k := range keys {
-		if i >= maxWalk || (!counting && status.LastSuccessAt != nil) {
+		if i >= maxWalk || (!empties.counting && status.LastSuccessAt != nil) {
 			break
 		}
 		rec, ok, err := r.get(ctx, k)
@@ -217,23 +227,46 @@ func (r *Reader) hubStatus(ctx context.Context, keys []key) (HubStatus, bool, er
 		if !ok || rec.Failed() {
 			continue
 		}
-		if status.LastSuccessAt == nil {
-			at := rec.FinishedAt
-			status.LastSuccessAt = &at
-			status.UpcomingSessions = rec.FutureSessions
-		}
-		if counting {
-			if rec.FutureSessions == 0 {
-				if hour := k.startMS / time.Hour.Milliseconds(); hour != lastEmptyHour {
-					status.ConsecutiveEmptyRuns++
-					lastEmptyHour = hour
-				}
-			} else {
-				counting = false
-			}
-		}
+		status.noteFirstSuccess(rec)
+		status.ConsecutiveEmptyRuns += empties.observe(k, rec)
 	}
 	return status, true, nil
+}
+
+// noteFirstSuccess records rec as the latest success unless one is already
+// recorded; the walk is newest first, so the first success seen is the latest.
+func (s *HubStatus) noteFirstSuccess(rec Record) {
+	if s.LastSuccessAt != nil {
+		return
+	}
+	at := rec.FinishedAt
+	s.LastSuccessAt = &at
+	s.UpcomingSessions = rec.FutureSessions
+}
+
+// emptyRunCounter counts the run of empty successes at the head of a hub's
+// history. A CronJob retry is a second run in the same scheduled hour; it
+// counts at most one empty run per hour so retries don't hasten the alert.
+type emptyRunCounter struct {
+	counting bool // still in the run of empty successes
+	lastHour int64
+}
+
+// observe returns how much a successful record adds to the count.
+func (c *emptyRunCounter) observe(k key, rec Record) int {
+	if !c.counting {
+		return 0
+	}
+	if rec.FutureSessions != 0 {
+		c.counting = false
+		return 0
+	}
+	hour := k.startMS / time.Hour.Milliseconds()
+	if hour == c.lastHour {
+		return 0
+	}
+	c.lastHour = hour
+	return 1
 }
 
 // listKeys lists and parses every key, dropping cache entries for keys
