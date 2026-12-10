@@ -158,3 +158,28 @@ func TestMigrateAddsTheOutboxToAnExistingDatabase(t *testing.T) {
 	}
 	mustExec(t, db, `INSERT INTO notifications (event_id, status, channel, dedup_key) VALUES (1, 'pending', 'email', 'k')`)
 }
+
+func TestOpenReportsAnUnusableDatabase(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	if _, err := Open(ctx, Options{Path: filepath.Join(dir, "missing-dir", "x.db"), AllowEmpty: true}); err == nil {
+		t.Error("Open in a directory that does not exist = nil error")
+	}
+
+	// A valid SQLite file whose notifications table cannot be migrated.
+	path := filepath.Join(dir, "old.db")
+	old, err := OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, old, `CREATE TABLE notifications (id INTEGER PRIMARY KEY)`)
+	old.Close()
+	if _, err := Open(ctx, Options{Path: path, AllowEmpty: true}); err == nil {
+		t.Error("Open over an unmigratable database = nil error")
+	}
+
+	if _, err := OpenSQLite(ctx, path+"-ok"); err != nil {
+		t.Errorf("OpenSQLite of a new file: %v", err)
+	}
+}
