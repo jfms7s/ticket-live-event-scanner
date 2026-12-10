@@ -126,16 +126,24 @@ func TestRunWritesAConsistentCopy(t *testing.T) {
 	}
 }
 
+// touchDays creates backups stamped 03:30 UTC on days 1..n of the month and
+// returns their names.
+func touchDays(t *testing.T, dir string, year int, month time.Month, n int) []string {
+	t.Helper()
+	var names []string
+	for day := 1; day <= n; day++ {
+		name := "x-" + time.Date(year, month, day, 3, 30, 0, 0, time.UTC).Format(stampLayout) + ".db"
+		touch(t, filepath.Join(dir, name))
+		names = append(names, name)
+	}
+	return names
+}
+
 func TestRunKeepsTheNewestAndLeavesOtherFilesAlone(t *testing.T) {
 	db, dbPath := newDB(t)
 	dir := t.TempDir()
 	// Eight older backups, so with the new one there is two too many.
-	var old []string
-	for day := 1; day <= 8; day++ {
-		name := "x-" + time.Date(2026, 11, day, 3, 30, 0, 0, time.UTC).Format(stampLayout) + ".db"
-		touch(t, filepath.Join(dir, name))
-		old = append(old, name)
-	}
+	old := touchDays(t, dir, 2026, 11, 8)
 	unrelated := []string{
 		"notes.txt",
 		"x-latest.db",
@@ -278,17 +286,8 @@ func TestRunLeavesBackupsStampedInTheFutureAndWarns(t *testing.T) {
 	w := watchLog(t)
 	db, dbPath := newDB(t)
 	dir := t.TempDir()
-	var old, future []string
-	for day := 1; day <= 7; day++ {
-		name := "x-" + time.Date(2026, 11, day, 3, 30, 0, 0, time.UTC).Format(stampLayout) + ".db"
-		touch(t, filepath.Join(dir, name))
-		old = append(old, name)
-	}
-	for day := 1; day <= 7; day++ {
-		name := "x-" + time.Date(2027, 1, day, 3, 30, 0, 0, time.UTC).Format(stampLayout) + ".db"
-		touch(t, filepath.Join(dir, name))
-		future = append(future, name)
-	}
+	old := touchDays(t, dir, 2026, 11, 7)
+	future := touchDays(t, dir, 2027, 1, 7)
 
 	b := newBackup(t, db, dir, dbPath, at)
 	if err := b.Run(context.Background()); err != nil {
@@ -543,5 +542,70 @@ func TestAFailingBackupIsLoggedAndTheSchedulerGoesOn(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM t`).Scan(&n); err != nil || n != 3 {
 		t.Errorf("after the failed backup: %d rows, %v", n, err)
+	}
+}
+
+func TestNewNamesTheBackupsAfterTheDatabaseFile(t *testing.T) {
+	db, _ := newDB(t)
+	for dbPath, want := range map[string]string{
+		"/data/scanner.sqlite": "scanner",
+		"/data/scanner":        "scanner",
+		"":                     "database",
+		"/":                    "database",
+	} {
+		b, err := New(db, t.TempDir(), dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.name != want {
+			t.Errorf("New(.., %q).name = %q, want %q", dbPath, b.name, want)
+		}
+	}
+}
+
+func TestRunRefusesToOverwriteTheBackupOfTheSameSecond(t *testing.T) {
+	db, dbPath := newDB(t)
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "x-20261207T033000Z.db")
+	touch(t, existing)
+	err := newBackup(t, db, dir, dbPath, at).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("Run error = %v, want already exists", err)
+	}
+	if got, _ := os.ReadFile(existing); string(got) != "not a backup" {
+		t.Error("the existing backup was overwritten")
+	}
+}
+
+func TestBackupListingIgnoresDirectoriesNamedLikeBackups(t *testing.T) {
+	db, dbPath := newDB(t)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "x-20261201T033000Z.db"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := newBackup(t, db, dir, dbPath, at)
+	if got, ok := b.loadLatest(); ok {
+		t.Errorf("loadLatest = %v, want none: a directory is not a backup", got)
+	}
+}
+
+func TestRunLogsAnUnfinishedCopyItCannotRemove(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes files from a read-only directory")
+	}
+	w := watchLog(t)
+	db, dbPath := newDB(t)
+	dir := t.TempDir()
+	touch(t, filepath.Join(dir, "x-20261206T033000Z.db.tmp"))
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+
+	if err := newBackup(t, db, dir, dbPath, at).Run(context.Background()); err == nil {
+		t.Error("Run in a read-only directory succeeded")
+	}
+	if !strings.Contains(w.String(), "could not remove the unfinished x-20261206T033000Z.db.tmp") {
+		t.Errorf("log = %q, want the failed removal named", w.String())
 	}
 }
