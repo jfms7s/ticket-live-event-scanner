@@ -73,16 +73,10 @@ type Digest struct {
 	Runs, FailedRuns int
 }
 
-// RunLog is what Build reads from the run log (a *runs.Reader).
+// RunLog is what build reads from the run log (a *runs.Reader).
 type RunLog interface {
 	Summary(ctx context.Context, limit int) (runs.Summary, error)
 	Since(ctx context.Context, since time.Time) ([]runs.Record, error)
-}
-
-// Build gathers the digest as of now from web-ui-api's events table
-// (read only) and the run log.
-func Build(ctx context.Context, db *sql.DB, log RunLog, now time.Time) (Digest, error) {
-	return build(ctx, db, log, now, now)
 }
 
 // build gathers the digest as of now for the ISO week (Lisbon) that holds

@@ -1,4 +1,4 @@
-export interface LatestOnlyRequest {
+interface LatestOnlyRequest {
   signal: AbortSignal;
   isCurrent(): boolean;
 }

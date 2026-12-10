@@ -2,14 +2,14 @@ import type { HubStatus } from '../types';
 
 // The scraper runs hourly; two hours without a finished run means it
 // missed at least one.
-export const STALE_AFTER_MS = 2 * 60 * 60 * 1000;
+const STALE_AFTER_MS = 2 * 60 * 60 * 1000;
 // Successful runs in a row with no future session before a hub counts as
 // empty (the API's runs.EmptyRunsThreshold).
-export const EMPTY_RUNS_THRESHOLD = 3;
+const EMPTY_RUNS_THRESHOLD = 3;
 
-export type RunHealthLevel = 'ok' | 'warn' | 'bad' | 'unknown';
+type RunHealthLevel = 'ok' | 'warn' | 'bad' | 'unknown';
 
-export interface RunHealth {
+interface RunHealth {
   level: RunHealthLevel;
   text: string;
   // Longer explanation for the tooltip.

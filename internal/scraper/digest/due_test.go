@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+// String names a dueState in test failure messages.
+func (s dueState) String() string {
+	return [...]string{"notDue", "due", "missed"}[s]
+}
+
 // lis is a Lisbon wall-clock time, "2026-11-08 19:00:00".
 func lis(t *testing.T, s string) time.Time {
 	t.Helper()

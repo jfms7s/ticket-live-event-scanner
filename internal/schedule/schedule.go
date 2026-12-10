@@ -1,6 +1,6 @@
 // Package schedule runs a job on a calendar schedule inside the process,
 // the way the scraper's Kubernetes CronJobs did: at the top of every hour,
-// or at a weekly time in a time zone.
+// or at a daily time in a time zone.
 package schedule
 
 import (
@@ -39,21 +39,6 @@ func DailyAt(loc *time.Location, hour, minute int) Next {
 		at := time.Date(lt.Year(), lt.Month(), lt.Day(), hour, minute, 0, 0, loc)
 		if !at.After(t) {
 			at = time.Date(lt.Year(), lt.Month(), lt.Day()+1, hour, minute, 0, 0, loc)
-		}
-		return at
-	}
-}
-
-// WeeklyAt fires once a week, on day at hour:minute in loc (Sunday 19:00
-// Europe/Lisbon is WeeklyAt(lisbon, time.Sunday, 19, 0)). The wall-clock
-// time is kept across daylight saving changes.
-func WeeklyAt(loc *time.Location, day time.Weekday, hour, minute int) Next {
-	return func(t time.Time) time.Time {
-		lt := t.In(loc)
-		days := (int(day) - int(lt.Weekday()) + 7) % 7
-		at := time.Date(lt.Year(), lt.Month(), lt.Day()+days, hour, minute, 0, 0, loc)
-		if !at.After(t) {
-			at = time.Date(lt.Year(), lt.Month(), lt.Day()+days+7, hour, minute, 0, 0, loc)
 		}
 		return at
 	}

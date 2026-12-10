@@ -98,7 +98,7 @@ func TestBuild(t *testing.T) {
 		},
 	}
 
-	d, err := Build(context.Background(), db, log, sunday)
+	d, err := build(context.Background(), db, log, sunday, sunday)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestFormatFitsTelegram(t *testing.T) {
 	for i := 0; i < 15; i++ {
 		hubs = append(hubs, runs.HubStatus{Record: runs.Record{HubSlug: strings.Repeat("very-long-hub-name-", 6) + "1"}})
 	}
-	d, err := Build(context.Background(), db, fakeLog{latest: hubs}, sunday)
+	d, err := build(context.Background(), db, fakeLog{latest: hubs}, sunday, sunday)
 	if err != nil {
 		t.Fatal(err)
 	}

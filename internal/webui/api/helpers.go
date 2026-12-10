@@ -7,13 +7,6 @@ import (
 	"strconv"
 )
 
-func derefString(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
 // writeJSON writes v as a JSON response with the given status. An encode
 // error can only be logged: the status line has already been sent.
 func writeJSON(w http.ResponseWriter, status int, v any) {
