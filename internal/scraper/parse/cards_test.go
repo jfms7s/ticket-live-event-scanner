@@ -1,6 +1,23 @@
 package parse
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
+)
+
+// parseOne parses a page that must hold exactly one hub session.
+func parseOne(t *testing.T, html string) event.Discovered {
+	t.Helper()
+	events, err := ParseHubSessions(html)
+	if err != nil {
+		t.Fatalf("ParseHubSessions failed: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	return events[0]
+}
 
 func TestParseHubSessionsNormalEvent(t *testing.T) {
 	html := `<!DOCTYPE html>
@@ -22,16 +39,7 @@ func TestParseHubSessionsNormalEvent(t *testing.T) {
 </body>
 </html>`
 
-	events, err := ParseHubSessions(html)
-	if err != nil {
-		t.Fatalf("ParseHubSessions failed: %v", err)
-	}
-
-	if len(events) != 1 {
-		t.Fatalf("expected 1 event, got %d", len(events))
-	}
-
-	evt := events[0]
+	evt := parseOne(t, html)
 	if evt.EventID != 98164 {
 		t.Errorf("expected event ID 98164, got %d", evt.EventID)
 	}
@@ -100,16 +108,7 @@ func TestParseHubSessionsMissingOptionalFields(t *testing.T) {
 </body>
 </html>`
 
-	events, err := ParseHubSessions(html)
-	if err != nil {
-		t.Fatalf("ParseHubSessions failed: %v", err)
-	}
-
-	if len(events) != 1 {
-		t.Fatalf("expected 1 event, got %d", len(events))
-	}
-
-	evt := events[0]
+	evt := parseOne(t, html)
 	if evt.EventID != 12345 {
 		t.Errorf("expected event ID 12345, got %d", evt.EventID)
 	}
@@ -207,16 +206,7 @@ func TestParseHubSessionsNestedStructure(t *testing.T) {
 </body>
 </html>`
 
-	events, err := ParseHubSessions(html)
-	if err != nil {
-		t.Fatalf("ParseHubSessions failed: %v", err)
-	}
-
-	if len(events) != 1 {
-		t.Fatalf("expected 1 event, got %d", len(events))
-	}
-
-	evt := events[0]
+	evt := parseOne(t, html)
 	if evt.EventID != 555 {
 		t.Errorf("expected event ID 555, got %d", evt.EventID)
 	}
