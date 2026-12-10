@@ -23,6 +23,35 @@ func openSQLite(t *testing.T) *sql.DB {
 	return db
 }
 
+// migrateTwice runs Migrate twice, the second run proving it is idempotent.
+func migrateTwice(t *testing.T, db *sql.DB) {
+	t.Helper()
+	for i := 0; i < 2; i++ {
+		if err := Migrate(context.Background(), db); err != nil {
+			t.Fatalf("Migrate run %d: %v", i+1, err)
+		}
+	}
+}
+
+// createEvents creates an events table with the given column list and one
+// row (id 1), as an older deployment would have it.
+func createEvents(t *testing.T, db *sql.DB, columns string) {
+	t.Helper()
+	mustExec(t, db, `CREATE TABLE events (`+columns+`)`)
+	mustExec(t, db, `INSERT INTO events (id, slug, title, url) VALUES (1, 's', 't', 'u')`)
+}
+
+// requireColumns fails for each column missing from table.
+func requireColumns(t *testing.T, db *sql.DB, table string, want ...string) {
+	t.Helper()
+	cols := columnNames(t, db, table)
+	for _, c := range want {
+		if !cols[c] {
+			t.Errorf("%s missing column %q after Migrate", table, c)
+		}
+	}
+}
+
 func columnNames(t *testing.T, db *sql.DB, table string) map[string]bool {
 	t.Helper()
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
@@ -48,7 +77,7 @@ func TestMigrateAddsColumnsToLegacyEvents(t *testing.T) {
 	ctx := context.Background()
 	db := openSQLite(t)
 
-	if _, err := db.ExecContext(ctx, `CREATE TABLE events (
+	createEvents(t, db, `
 		id            INTEGER PRIMARY KEY,
 		slug          TEXT NOT NULL,
 		title         TEXT NOT NULL,
@@ -57,26 +86,11 @@ func TestMigrateAddsColumnsToLegacyEvents(t *testing.T) {
 		event_date    DATE,
 		url           TEXT NOT NULL,
 		image_url     TEXT,
-		discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-	)`); err != nil {
-		t.Fatalf("create legacy events: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO events (id, slug, title, url) VALUES (1, 's', 't', 'u')`); err != nil {
-		t.Fatalf("insert legacy row: %v", err)
-	}
+		discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP`)
 
-	for i := 0; i < 2; i++ {
-		if err := Migrate(ctx, db); err != nil {
-			t.Fatalf("Migrate run %d: %v", i+1, err)
-		}
-	}
+	migrateTwice(t, db)
 
-	cols := columnNames(t, db, "events")
-	for _, c := range []string{"purchased", "invite_status", "invite_error"} {
-		if !cols[c] {
-			t.Errorf("events missing column %q after Migrate", c)
-		}
-	}
+	requireColumns(t, db, "events", "purchased", "invite_status", "invite_error")
 
 	var purchased bool
 	var inviteStatus, inviteError sql.NullString
@@ -99,12 +113,7 @@ func TestMigrateFreshDatabase(t *testing.T) {
 	if err := Migrate(context.Background(), db); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	cols := columnNames(t, db, "events")
-	for _, c := range []string{"purchased", "invite_status", "invite_error"} {
-		if !cols[c] {
-			t.Errorf("events missing column %q", c)
-		}
-	}
+	requireColumns(t, db, "events", "purchased", "invite_status", "invite_error")
 }
 
 // TestMigrateAddsHiddenColumn checks that a database migrated before soft
@@ -113,24 +122,14 @@ func TestMigrateAddsHiddenColumn(t *testing.T) {
 	ctx := context.Background()
 	db := openSQLite(t)
 
-	if _, err := db.ExecContext(ctx, `CREATE TABLE events (
+	createEvents(t, db, `
 		id INTEGER PRIMARY KEY, slug TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
 		discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		purchased BOOLEAN NOT NULL DEFAULT 0,
 		invite_status TEXT CHECK (invite_status IN ('pending','sent','failed')),
-		invite_error TEXT
-	)`); err != nil {
-		t.Fatalf("create events: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO events (id, slug, title, url) VALUES (1, 's', 't', 'u')`); err != nil {
-		t.Fatalf("insert row: %v", err)
-	}
+		invite_error TEXT`)
 
-	for i := 0; i < 2; i++ {
-		if err := Migrate(ctx, db); err != nil {
-			t.Fatalf("Migrate run %d: %v", i+1, err)
-		}
-	}
+	migrateTwice(t, db)
 
 	var hidden bool
 	if err := db.QueryRowContext(ctx, `SELECT hidden FROM events WHERE id = 1`).Scan(&hidden); err != nil {
@@ -185,11 +184,7 @@ func TestMigrateAddsDeliverySeqToLegacyNotifications(t *testing.T) {
 		t.Fatalf("create legacy tables: %v", err)
 	}
 
-	for i := 0; i < 2; i++ {
-		if err := Migrate(ctx, db); err != nil {
-			t.Fatalf("Migrate run %d: %v", i+1, err)
-		}
-	}
+	migrateTwice(t, db)
 
 	if !columnNames(t, db, "notifications")["delivery_seq"] {
 		t.Fatal("notifications missing delivery_seq after Migrate")
@@ -215,11 +210,7 @@ func TestMigrateAddsDeliverySeqToLegacyNotifications(t *testing.T) {
 func TestMigrateFreshDatabaseTwiceHasDeliverySeq(t *testing.T) {
 	ctx := context.Background()
 	db := openSQLite(t)
-	for i := 0; i < 2; i++ {
-		if err := Migrate(ctx, db); err != nil {
-			t.Fatalf("Migrate run %d: %v", i+1, err)
-		}
-	}
+	migrateTwice(t, db)
 	if !columnNames(t, db, "notifications")["delivery_seq"] {
 		t.Fatal("notifications missing delivery_seq")
 	}
@@ -307,23 +298,13 @@ func TestMigrateAddsHubSlugColumn(t *testing.T) {
 	ctx := context.Background()
 	db := openSQLite(t)
 
-	if _, err := db.ExecContext(ctx, `CREATE TABLE events (
+	createEvents(t, db, `
 		id INTEGER PRIMARY KEY, slug TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL,
 		discovered_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		purchased BOOLEAN NOT NULL DEFAULT 0, invite_status TEXT, invite_error TEXT,
-		hidden BOOLEAN NOT NULL DEFAULT 0
-	)`); err != nil {
-		t.Fatalf("create events: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO events (id, slug, title, url) VALUES (1, 's', 't', 'u')`); err != nil {
-		t.Fatalf("insert row: %v", err)
-	}
+		hidden BOOLEAN NOT NULL DEFAULT 0`)
 
-	for i := 0; i < 2; i++ {
-		if err := Migrate(ctx, db); err != nil {
-			t.Fatalf("Migrate run %d: %v", i+1, err)
-		}
-	}
+	migrateTwice(t, db)
 
 	var hub sql.NullString
 	if err := db.QueryRowContext(ctx, `SELECT hub_slug FROM events WHERE id = 1`).Scan(&hub); err != nil {
@@ -331,5 +312,31 @@ func TestMigrateAddsHubSlugColumn(t *testing.T) {
 	}
 	if hub.Valid {
 		t.Errorf("existing row hub_slug = %q, want NULL", hub.String)
+	}
+}
+
+func TestMigrateReportsFailures(t *testing.T) {
+	ctx := context.Background()
+
+	closed := openSQLite(t)
+	closed.Close()
+	if err := Migrate(ctx, closed); err == nil || !strings.Contains(err.Error(), "migrate schema") {
+		t.Errorf("Migrate on a closed database = %v, want a migrate schema error", err)
+	}
+
+	// A notifications table without event_id cannot take the schema's or
+	// the post-column indexes.
+	broken := openSQLite(t)
+	mustExec(t, broken, `CREATE TABLE notifications (id INTEGER PRIMARY KEY)`)
+	if err := Migrate(ctx, broken); err == nil || !strings.Contains(err.Error(), "migrate") {
+		t.Errorf("Migrate over an incompatible notifications table = %v, want an error", err)
+	}
+}
+
+func TestAddColumnNamesTheColumnThatFailed(t *testing.T) {
+	db := openSQLite(t)
+	err := addColumn(context.Background(), db, "no_such_table", "extra TEXT")
+	if err == nil || !strings.Contains(err.Error(), "add no_such_table.extra column") {
+		t.Errorf("addColumn error = %v, want one naming the table and column", err)
 	}
 }

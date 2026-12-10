@@ -140,12 +140,10 @@ func start(t *testing.T, clock *fakeClock, job Job, next Next, atStart bool) (st
 	return func() { cancel(); <-done }
 }
 
-func TestRunsAtStartThenAtEachTick(t *testing.T) {
-	clock := &fakeClock{now: utc(2026, 11, 4, 10, 20)}
-	r := &runs{}
-	stop := start(t, clock, Job{Name: "scrape", Run: func(context.Context) error { r.add(clock.Now()); return nil }}, Hourly(), true)
-	defer stop()
-
+// expectRunAtStartThenTwoTicks checks r saw a run at start, then one at 11:00
+// and one at 12:00 as the clock reaches them.
+func expectRunAtStartThenTwoTicks(t *testing.T, clock *fakeClock, r *runs) {
+	t.Helper()
 	eventually(t, func() bool { return r.count() == 1 && clock.waiting() == 1 })
 	clock.advance(utc(2026, 11, 4, 11, 0))
 	eventually(t, func() bool { return r.count() == 2 && clock.waiting() == 1 })
@@ -153,10 +151,37 @@ func TestRunsAtStartThenAtEachTick(t *testing.T) {
 	eventually(t, func() bool { return r.count() == 3 })
 }
 
+// startScripted runs an hourly job, at start, that records the clock at each
+// run and then calls behave with the number of runs so far.
+func startScripted(t *testing.T, clock *fakeClock, behave func(n int) error) (*runs, func()) {
+	t.Helper()
+	r := &runs{}
+	job := Job{Name: "scrape", Run: func(context.Context) error {
+		r.add(clock.Now())
+		return behave(r.count())
+	}}
+	return r, start(t, clock, job, Hourly(), true)
+}
+
+// startRecording runs an hourly job that records the clock at each run.
+func startRecording(t *testing.T, clock *fakeClock, name string, atStart bool) (*runs, func()) {
+	t.Helper()
+	r := &runs{}
+	job := Job{Name: name, Run: func(context.Context) error { r.add(clock.Now()); return nil }}
+	return r, start(t, clock, job, Hourly(), atStart)
+}
+
+func TestRunsAtStartThenAtEachTick(t *testing.T) {
+	clock := &fakeClock{now: utc(2026, 11, 4, 10, 20)}
+	r, stop := startRecording(t, clock, "scrape", true)
+	defer stop()
+
+	expectRunAtStartThenTwoTicks(t, clock, r)
+}
+
 func TestDoesNotRunAtStartWhenNotAsked(t *testing.T) {
 	clock := &fakeClock{now: utc(2026, 11, 4, 10, 20)}
-	r := &runs{}
-	stop := start(t, clock, Job{Name: "digest", Run: func(context.Context) error { r.add(clock.Now()); return nil }}, Hourly(), false)
+	r, stop := startRecording(t, clock, "digest", false)
 	defer stop()
 	eventually(t, func() bool { return clock.waiting() == 1 })
 	if r.count() != 0 {
@@ -168,16 +193,13 @@ func TestDoesNotRunAtStartWhenNotAsked(t *testing.T) {
 // next run is at the next hour after it ended, never back to back.
 func TestALongRunSkipsTheTicksItSpanned(t *testing.T) {
 	clock := &fakeClock{now: utc(2026, 11, 4, 10, 50)}
-	r := &runs{}
 	release := make(chan struct{})
-	job := Job{Name: "scrape", Run: func(context.Context) error {
-		r.add(clock.Now())
-		if r.count() == 2 {
+	r, stop := startScripted(t, clock, func(n int) error {
+		if n == 2 {
 			<-release
 		}
 		return nil
-	}}
-	stop := start(t, clock, job, Hourly(), true)
+	})
 	defer stop()
 
 	eventually(t, func() bool { return r.count() == 1 && clock.waiting() == 1 })
@@ -197,8 +219,7 @@ func TestALongRunSkipsTheTicksItSpanned(t *testing.T) {
 // twice: the loop looks at the clock again and waits out the rest.
 func TestAnEarlyTimerDoesNotRunEarlyOrTwice(t *testing.T) {
 	clock := &fakeClock{now: utc(2026, 11, 4, 10, 20)}
-	r := &runs{}
-	stop := start(t, clock, Job{Name: "scrape", Run: func(context.Context) error { r.add(clock.Now()); return nil }}, Hourly(), false)
+	r, stop := startRecording(t, clock, "scrape", false)
 	defer stop()
 	eventually(t, func() bool { return clock.waiting() == 1 })
 	early := utc(2026, 11, 4, 10, 59).Add(59*time.Second + 900*time.Millisecond)
@@ -220,8 +241,7 @@ func TestAnEarlyTimerDoesNotRunEarlyOrTwice(t *testing.T) {
 // sleeping for the stale interval: it still runs when the clock reads 11:00.
 func TestAClockStepBackwardsDoesNotDelayTheTick(t *testing.T) {
 	clock := &fakeClock{now: utc(2026, 11, 4, 10, 2)}
-	r := &runs{}
-	stop := start(t, clock, Job{Name: "scrape", Run: func(context.Context) error { r.add(clock.Now()); return nil }}, Hourly(), false)
+	r, stop := startRecording(t, clock, "scrape", false)
 	defer stop()
 	eventually(t, func() bool { return clock.waiting() == 1 })
 	clock.advance(utc(2026, 11, 4, 10, 3)) // a normal minute passes
@@ -237,24 +257,17 @@ func TestAClockStepBackwardsDoesNotDelayTheTick(t *testing.T) {
 
 func TestAFailingOrPanickingRunDoesNotStopTheLoop(t *testing.T) {
 	clock := &fakeClock{now: utc(2026, 11, 4, 10, 20)}
-	r := &runs{}
-	job := Job{Name: "scrape", Run: func(context.Context) error {
-		r.add(clock.Now())
-		switch r.count() {
+	r, stop := startScripted(t, clock, func(n int) error {
+		switch n {
 		case 1:
 			return errors.New("boom")
 		case 2:
 			panic("kaboom")
 		}
 		return nil
-	}}
-	stop := start(t, clock, job, Hourly(), true)
+	})
 	defer stop()
-	eventually(t, func() bool { return r.count() == 1 && clock.waiting() == 1 })
-	clock.advance(utc(2026, 11, 4, 11, 0))
-	eventually(t, func() bool { return r.count() == 2 && clock.waiting() == 1 })
-	clock.advance(utc(2026, 11, 4, 12, 0))
-	eventually(t, func() bool { return r.count() == 3 })
+	expectRunAtStartThenTwoTicks(t, clock, r)
 }
 
 func TestTheRunGetsItsTimeout(t *testing.T) {
@@ -293,19 +306,26 @@ func TestStopsWhileWaitingAndWhileRunning(t *testing.T) {
 	stop2() // returns: the run saw the cancel and Run did not start another
 }
 
+// retryAsync runs Retry (3 attempts, 30s apart) in the background and
+// delivers its result on the returned channel.
+func retryAsync(clock *fakeClock, fn func() error) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		done <- Retry(context.Background(), clock, 3, 30*time.Second, func(context.Context) error { return fn() })
+	}()
+	return done
+}
+
 func TestRetryStopsAtTheFirstSuccess(t *testing.T) {
 	clock := &fakeClock{now: utc(2026, 11, 8, 19, 0)}
 	calls := 0
-	done := make(chan error, 1)
-	go func() {
-		done <- Retry(context.Background(), clock, 3, 30*time.Second, func(context.Context) error {
-			calls++
-			if calls < 2 {
-				return errors.New("boom")
-			}
-			return nil
-		})
-	}()
+	done := retryAsync(clock, func() error {
+		calls++
+		if calls < 2 {
+			return errors.New("boom")
+		}
+		return nil
+	})
 	eventually(t, func() bool { return clock.waiting() == 1 })
 	clock.advance(utc(2026, 11, 8, 19, 1))
 	if err := <-done; err != nil || calls != 2 {
@@ -316,18 +336,69 @@ func TestRetryStopsAtTheFirstSuccess(t *testing.T) {
 func TestRetryGivesUpWithTheLastError(t *testing.T) {
 	clock := &fakeClock{now: utc(2026, 11, 8, 19, 0)}
 	calls := 0
-	done := make(chan error, 1)
-	go func() {
-		done <- Retry(context.Background(), clock, 3, 30*time.Second, func(context.Context) error {
-			calls++
-			return fmt.Errorf("fail %d", calls)
-		})
-	}()
+	done := retryAsync(clock, func() error {
+		calls++
+		return fmt.Errorf("fail %d", calls)
+	})
 	for i := 1; i <= 2; i++ {
 		eventually(t, func() bool { return clock.waiting() == 1 })
 		clock.advance(utc(2026, 11, 8, 19, i))
 	}
 	if err := <-done; err == nil || err.Error() != "fail 3" || calls != 3 {
 		t.Errorf("err %v after %d calls, want fail 3 after 3", err, calls)
+	}
+}
+
+func TestSystemClockTellsTimeAndFires(t *testing.T) {
+	var c Clock = System{}
+	if d := time.Since(c.Now()); d < 0 || d > time.Minute {
+		t.Errorf("System.Now is %v off the wall clock", d)
+	}
+	select {
+	case <-c.After(time.Millisecond):
+	case <-time.After(2 * time.Second):
+		t.Fatal("System.After(1ms) did not fire")
+	}
+}
+
+// A clock stepped back during a run must not make the tick that just ran
+// fire again: the next tick is computed from the tick just run.
+func TestAClockStepBackDuringARunDoesNotRepeatTheTick(t *testing.T) {
+	clock := &fakeClock{now: utc(2026, 11, 4, 10, 50)}
+	r := &runs{}
+	job := Job{Name: "scrape", Run: func(context.Context) error {
+		r.add(clock.Now())
+		clock.advance(utc(2026, 11, 4, 10, 30)) // NTP steps the clock back
+		return nil
+	}}
+	stop := start(t, clock, job, Hourly(), false)
+	defer stop()
+	eventually(t, func() bool { return clock.waiting() == 1 })
+	clock.advance(utc(2026, 11, 4, 11, 0))
+	eventually(t, func() bool { return r.count() == 1 && clock.waiting() == 1 })
+	clock.advance(utc(2026, 11, 4, 11, 0))
+	time.Sleep(20 * time.Millisecond)
+	if r.count() != 1 {
+		t.Fatalf("the 11:00 tick ran %d times after the clock stepped back", r.count())
+	}
+	clock.advance(utc(2026, 11, 4, 12, 0))
+	eventually(t, func() bool { return r.count() == 2 })
+}
+
+func TestRetryStopsWhenCancelledDuringThePause(t *testing.T) {
+	clock := &fakeClock{now: utc(2026, 11, 8, 19, 0)}
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	done := make(chan error, 1)
+	go func() {
+		done <- Retry(ctx, clock, 3, 30*time.Second, func(context.Context) error {
+			calls++
+			return errors.New("boom")
+		})
+	}()
+	eventually(t, func() bool { return clock.waiting() == 1 })
+	cancel()
+	if err := <-done; err == nil || err.Error() != "boom" || calls != 1 {
+		t.Errorf("err %v after %d calls, want boom after 1", err, calls)
 	}
 }
