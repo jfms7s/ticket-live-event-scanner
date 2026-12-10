@@ -97,7 +97,9 @@ func TestAddInsertsAnEnabledWatchAndRejectsADuplicate(t *testing.T) {
 
 func TestUpdateChangesEnabledAndLabel(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
-	Add(ctx, db, "a-1", "Maia", now, 0)
+	if _, err := Add(ctx, db, "a-1", "Maia", now, 0); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
 
 	off := false
 	w, err := Update(ctx, db, "a-1", &off, nil, 0)
