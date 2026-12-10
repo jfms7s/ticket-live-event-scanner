@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jfms7s/ticket-live-event-scanner/internal/runs"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/scraper/config"
 )
 
@@ -113,18 +114,26 @@ func TestRunRecords(t *testing.T) {
 	if maia.Failed() || maia.SessionsSeen != 5 || maia.FutureSessions != 3 || maia.NewEvents != 1 {
 		t.Errorf("maia = %+v, want its stats and no error", maia)
 	}
-	if !aveiro.Failed() || aveiro.HubID != 98167 {
-		t.Errorf("aveiro = %+v, want hub 98167 with the run's error (never reached)", aveiro)
-	}
-	if !strings.Contains(aveiro.Error, "context deadline exceeded") {
-		t.Errorf("aveiro error %q lost the run's error", aveiro.Error)
-	}
+	checkNeverReached(t, aveiro)
 	if maia.RunID != aveiro.RunID || !maia.StartedAt.Equal(start) || !maia.FinishedAt.Equal(finish) {
 		t.Errorf("records don't share the run: %+v / %+v", maia, aveiro)
 	}
+}
 
-	// A run that failed before discovery records every hub with its error.
-	recs = RunRecords([]string{"maia-98164"}, nil, start, finish, errors.New("load known event IDs: database is locked"))
+func checkNeverReached(t *testing.T, rec runs.Record) {
+	t.Helper()
+	if !rec.Failed() || rec.HubID != 98167 {
+		t.Errorf("aveiro = %+v, want hub 98167 with the run's error (never reached)", rec)
+	}
+	if !strings.Contains(rec.Error, "context deadline exceeded") {
+		t.Errorf("aveiro error %q lost the run's error", rec.Error)
+	}
+}
+
+// A run that failed before discovery records every hub with its error.
+func TestRunRecordsBeforeDiscovery(t *testing.T) {
+	start := time.Date(2026, 11, 3, 10, 0, 0, 0, time.UTC)
+	recs := RunRecords([]string{"maia-98164"}, nil, start, start.Add(time.Minute), errors.New("load known event IDs: database is locked"))
 	if len(recs) != 1 || !strings.Contains(recs[0].Error, "load known event IDs") {
 		t.Errorf("RunRecords before discovery = %+v", recs)
 	}

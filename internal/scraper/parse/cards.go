@@ -99,53 +99,9 @@ func extractItemprops(n *html.Node) map[string]string {
 // guard below for why that distinction matters.
 func extractItempropsRecursive(n *html.Node, props map[string]string, isRoot bool) {
 	if n.Type == html.ElementNode {
-		// Get itemprop attribute
-		itemprop := getAttr(n, "itemprop")
-		if itemprop != "" {
-			switch itemprop {
-			case "url":
-				if href := getAttr(n, "href"); href != "" {
-					props["url"] = href
-				}
-			case "image":
-				// Cards lazy-load their poster: src is a "/static/img/blank.png"
-				// placeholder and the real URL sits in data-src-original, so
-				// that must be checked first or every image ends up broken.
-				if lazySrc := getAttr(n, "data-src-original"); lazySrc != "" {
-					props["image"] = lazySrc
-				} else if src := getAttr(n, "src"); src != "" {
-					props["image"] = src
-				} else if content := getAttr(n, "content"); content != "" {
-					props["image"] = content
-				}
-			case "startDate":
-				if dateStr := getAttr(n, "content"); dateStr != "" {
-					props["startDate"] = dateStr
-				} else if dateStr := getAttr(n, "data-date"); dateStr != "" {
-					props["startDate"] = dateStr
-				}
-			case "name":
-				if content := getAttr(n, "content"); content != "" {
-					props["name"] = content
-				} else if text := strings.TrimSpace(getTextContent(n)); text != "" {
-					props["name"] = text
-				}
-			case "location":
-				if content := getAttr(n, "content"); content != "" {
-					props["location"] = content
-				} else if hasAttr(n, "itemscope") {
-					// Nested Place item (event detail pages, unlike search
-					// cards, wrap the venue in its own schema.org/Place with
-					// its own "name"/"address" itemprops). Use just the
-					// Place's own name rather than the full node text, which
-					// would otherwise glue the venue name and address
-					// together with no separator.
-					if venue := findNestedItemprop(n, "name"); venue != "" {
-						props["location"] = venue
-					}
-				} else if text := strings.TrimSpace(getTextContent(n)); text != "" {
-					props["location"] = text
-				}
+		if itemprop := getAttr(n, "itemprop"); itemprop != "" {
+			if val := itempropValue(n, itemprop); val != "" {
+				props[itemprop] = val
 			}
 
 			// A non-root node that is itself a nested item (declares
@@ -168,6 +124,61 @@ func extractItempropsRecursive(n *html.Node, props map[string]string, isRoot boo
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		extractItempropsRecursive(c, props, false)
 	}
+}
+
+// firstAttr returns the first non-empty value among the named attributes of n.
+func firstAttr(n *html.Node, names ...string) string {
+	for _, name := range names {
+		if v := getAttr(n, name); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// itempropValue returns the value recorded for an itemprop of the given kind
+// on n, or "" when the kind is unknown or n carries no usable value.
+func itempropValue(n *html.Node, itemprop string) string {
+	switch itemprop {
+	case "url":
+		return getAttr(n, "href")
+	case "image":
+		// Cards lazy-load their poster: src is a "/static/img/blank.png"
+		// placeholder and the real URL sits in data-src-original, so
+		// that must be checked first or every image ends up broken.
+		return firstAttr(n, "data-src-original", "src", "content")
+	case "startDate":
+		return firstAttr(n, "content", "data-date")
+	case "name":
+		return contentOrText(n)
+	case "location":
+		return locationValue(n)
+	}
+	return ""
+}
+
+// contentOrText returns n's content attribute, else its trimmed text.
+func contentOrText(n *html.Node) string {
+	if content := getAttr(n, "content"); content != "" {
+		return content
+	}
+	return strings.TrimSpace(getTextContent(n))
+}
+
+func locationValue(n *html.Node) string {
+	if content := getAttr(n, "content"); content != "" {
+		return content
+	}
+	if hasAttr(n, "itemscope") {
+		// Nested Place item (event detail pages, unlike search
+		// cards, wrap the venue in its own schema.org/Place with
+		// its own "name"/"address" itemprops). Use just the
+		// Place's own name rather than the full node text, which
+		// would otherwise glue the venue name and address
+		// together with no separator.
+		return findNestedItemprop(n, "name")
+	}
+	return strings.TrimSpace(getTextContent(n))
 }
 
 // findNestedItemprop searches n's subtree for the first element carrying

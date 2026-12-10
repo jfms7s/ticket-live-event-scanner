@@ -3,6 +3,8 @@ package parse
 import (
 	"os"
 	"testing"
+
+	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 )
 
 // The testdata pages were captured once from ticketline.pt on 2026-11-01
@@ -18,6 +20,16 @@ func readTestdata(t *testing.T, name string) string {
 	return string(b)
 }
 
+func checkSession(t *testing.T, s event.Discovered, wantID int64) {
+	t.Helper()
+	if s.EventID != wantID {
+		t.Errorf("session ID = %d, want %d", s.EventID, wantID)
+	}
+	if s.Slug == "" || s.Title == "" || s.EventDate == "" {
+		t.Errorf("session %d incomplete: %+v", wantID, s)
+	}
+}
+
 func TestParseHubSessionsRealPage(t *testing.T) {
 	sessions, err := ParseHubSessions(readTestdata(t, "hub-auchan-live-academia-maia-98164.html"))
 	if err != nil {
@@ -28,12 +40,7 @@ func TestParseHubSessionsRealPage(t *testing.T) {
 		t.Fatalf("parsed %d sessions, want %d: %+v", len(sessions), len(wantIDs), sessions)
 	}
 	for i, id := range wantIDs {
-		if sessions[i].EventID != id {
-			t.Errorf("session %d ID = %d, want %d", i, sessions[i].EventID, id)
-		}
-		if sessions[i].Slug == "" || sessions[i].Title == "" || sessions[i].EventDate == "" {
-			t.Errorf("session %d incomplete: %+v", id, sessions[i])
-		}
+		checkSession(t, sessions[i], id)
 	}
 	if s := sessions[3]; s.Slug != "menu-de-natal-108812" || s.Title != "MENU DE NATAL" || s.EventDate != "2026-11-21" {
 		t.Errorf("session 108812 = %+v", s)

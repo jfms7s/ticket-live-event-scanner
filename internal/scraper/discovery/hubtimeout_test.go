@@ -78,14 +78,25 @@ func TestDiscoverCutsAHangingHubAndScrapesTheNext(t *testing.T) {
 	if len(s.Stats.Hubs) != 2 {
 		t.Fatalf("Hubs = %+v, want both hubs", s.Stats.Hubs)
 	}
-	slow, next := s.Stats.Hubs[0], s.Stats.Hubs[1]
-	// With no run deadline the budget is the whole hub timeout, and the
-	// error names it.
-	if slow.Slug != slowHub || !errors.Is(slow.Err, context.DeadlineExceeded) || !strings.Contains(slow.Err.Error(), "timed out after 50ms") {
-		t.Errorf("slow hub = %+v, want a timed-out-after-50ms error", slow)
+	checkTimedOutHub(t, s.Stats.Hubs[0], slowHub)
+	checkScrapedHub(t, s.Stats.Hubs[1])
+}
+
+// checkTimedOutHub expects h to be the named hub, cut at its 50ms sub-timeout
+// with no run deadline, so the budget is the whole hub timeout and the error
+// names it.
+func checkTimedOutHub(t *testing.T, h HubStats, slug string) {
+	t.Helper()
+	if h.Slug != slug || !errors.Is(h.Err, context.DeadlineExceeded) || !strings.Contains(h.Err.Error(), "timed out after 50ms") {
+		t.Errorf("slow hub = %+v, want a timed-out-after-50ms error", h)
 	}
-	if next.Slug != hubSlug || next.Err != nil || next.SessionsSeen != 1 || next.NewEvents != 1 {
-		t.Errorf("next hub = %+v, want it scraped with its one session", next)
+}
+
+// checkScrapedHub expects h to be the working hub, scraped with its one session.
+func checkScrapedHub(t *testing.T, h HubStats) {
+	t.Helper()
+	if h.Slug != hubSlug || h.Err != nil || h.SessionsSeen != 1 || h.NewEvents != 1 {
+		t.Errorf("hub = %+v, want it scraped with its one session", h)
 	}
 }
 
@@ -134,14 +145,19 @@ func TestDiscoverSharesTheRunBetweenHubs(t *testing.T) {
 	if len(s.Stats.Hubs) != 4 {
 		t.Fatalf("Hubs = %+v, want all four", s.Stats.Hubs)
 	}
-	for _, h := range s.Stats.Hubs[:3] {
-		if !errors.Is(h.Err, context.DeadlineExceeded) || !strings.Contains(h.Err.Error(), "timed out after") {
-			t.Errorf("slow hub = %+v, want a timed-out error", h)
-		}
-	}
+	checkSlowHubsTimedOut(t, s.Stats.Hubs[:3])
 	last := s.Stats.Hubs[3]
 	if last.Slug != hubSlug || last.Err != nil || last.NewEvents != 1 {
 		t.Errorf("last hub = %+v, want it scraped with its one session", last)
+	}
+}
+
+func checkSlowHubsTimedOut(t *testing.T, hubs []HubStats) {
+	t.Helper()
+	for _, h := range hubs {
+		if !errors.Is(h.Err, context.DeadlineExceeded) || !strings.Contains(h.Err.Error(), "timed out after") {
+			t.Errorf("slow hub = %+v, want a timed-out error", h)
+		}
 	}
 }
 

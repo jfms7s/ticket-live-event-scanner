@@ -108,16 +108,7 @@ func TestBuild(t *testing.T) {
 	if got := d.WeekStart.Format("2006-01-02") + ".." + d.WeekEnd.Format("2006-01-02"); got != "2025-11-03..2025-11-09" {
 		t.Errorf("week = %s, want Mon 3 to Sun 9 Nov", got)
 	}
-	var titles []string
-	for _, s := range d.Upcoming {
-		titles = append(titles, s.Title)
-	}
-	if strings.Join(titles, "|") != "Today, later|Bought|Day 13, in" {
-		t.Errorf("upcoming = %v", titles)
-	}
-	if d.Upcoming[0].Time != "20:00" || d.Upcoming[2].Time != "" || !d.Upcoming[1].Purchased {
-		t.Errorf("upcoming details = %+v", d.Upcoming)
-	}
+	checkUpcoming(t, d)
 	if d.NewCount != 1 || d.NewTitles[0] != "Bought" {
 		t.Errorf("new = %d %v, want only Bought (the removed one is hidden)", d.NewCount, d.NewTitles)
 	}
@@ -126,6 +117,20 @@ func TestBuild(t *testing.T) {
 	}
 	if len(d.Hubs) != 1 || d.Hubs[0].Upcoming != 3 {
 		t.Errorf("hubs = %+v", d.Hubs)
+	}
+}
+
+func checkUpcoming(t *testing.T, d Digest) {
+	t.Helper()
+	var titles []string
+	for _, s := range d.Upcoming {
+		titles = append(titles, s.Title)
+	}
+	if strings.Join(titles, "|") != "Today, later|Bought|Day 13, in" {
+		t.Fatalf("upcoming = %v", titles)
+	}
+	if d.Upcoming[0].Time != "20:00" || d.Upcoming[2].Time != "" || !d.Upcoming[1].Purchased {
+		t.Errorf("upcoming details = %+v", d.Upcoming)
 	}
 }
 

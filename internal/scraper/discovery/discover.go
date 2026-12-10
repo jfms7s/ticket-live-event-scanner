@@ -9,6 +9,7 @@ import (
 	// The image (alpine) has no zone database.
 	_ "time/tzdata"
 
+	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/scraper/parse"
 )
 
@@ -123,6 +124,21 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 		}
 	}
 
+	errorCount, err := s.processSessions(ctx, sessions, hubSlug, hubID)
+	if err != nil {
+		return err
+	}
+	if errorCount > 0 {
+		return fmt.Errorf("hub page %d: %d error(s) fetching events", hubID, errorCount)
+	}
+
+	return nil
+}
+
+// processSessions fetches and publishes each session of a hub page that is
+// not already known or skipped, returning how many failed. It stops with an
+// error once ctx is done.
+func (s *Scraper) processSessions(ctx context.Context, sessions []event.Discovered, hubSlug string, hubID int64) (int, error) {
 	var errorCount int
 	for _, sess := range sessions {
 		s.Stats.EventsFound++
@@ -140,7 +156,7 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 		// Once the hub's time is up, stop: the sessions left would each
 		// still wait out the request delay only to fail.
 		if err := sleep(ctx, time.Duration(s.cfg.RequestDelayMS)*time.Millisecond); err != nil {
-			return fmt.Errorf("hub page %d: %w", hubID, err)
+			return errorCount, fmt.Errorf("hub page %d: %w", hubID, err)
 		}
 
 		if err := s.fetchAndPublishEvent(ctx, sess, hubSlug); errors.Is(err, errSkip) {
@@ -150,12 +166,7 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 			errorCount++
 		}
 	}
-
-	if errorCount > 0 {
-		return fmt.Errorf("hub page %d: %d error(s) fetching events", hubID, errorCount)
-	}
-
-	return nil
+	return errorCount, nil
 }
 
 // sleep waits d, or returns ctx's error as soon as it is done (at once if it

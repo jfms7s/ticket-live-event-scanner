@@ -30,41 +30,9 @@ func (s *Scraper) fetchAndPublishEvent(ctx context.Context, basicEvent event.Dis
 		return err
 	}
 
-	// Ensure URL is absolute (override any relative URL from parsing)
-	if detailEvent.URL == "" {
-		detailEvent.URL = detailURL
-	} else if !strings.HasPrefix(detailEvent.URL, "http") {
-		// If URL is relative, make it absolute
-		detailEvent.URL = s.baseURL + detailEvent.URL
-	}
-
-	// Detail pages don't self-link via itemprop="url", so parse.ParseEventDetail
-	// can't derive a slug from the page body — fall back to the slug we
-	// already know from the hub/search card that pointed us here.
-	if detailEvent.Slug == "" {
-		detailEvent.Slug = basicEvent.Slug
-	}
-
-	// Belt-and-braces: if some detail page variant lacks both the
-	// microdata image and the header thumb anchor parse.ParseEventDetail looks
-	// for, fall back to the poster already seen on the hub/search card.
-	if detailEvent.ImageURL == "" {
-		detailEvent.ImageURL = basicEvent.ImageURL
-	}
-
-	// Set reason
-	detailEvent.Reason = event.ReasonDiscovered
-	detailEvent.HubSlug = hubSlug
-
-	// Validate required fields
-	if detailEvent.Title == "" {
-		return fmt.Errorf("%w: event %d missing required field: title", errSkip, basicEvent.EventID)
-	}
-	if detailEvent.URL == "" {
-		return fmt.Errorf("%w: event %d missing required field: url", errSkip, basicEvent.EventID)
-	}
-	if detailEvent.Slug == "" {
-		return fmt.Errorf("%w: event %d missing required field: slug", errSkip, basicEvent.EventID)
+	s.completeDetail(detailEvent, basicEvent, detailURL, hubSlug)
+	if err := validateDetail(detailEvent, basicEvent.EventID); err != nil {
+		return err
 	}
 
 	// Store the session and queue its notification in one transaction.
@@ -87,5 +55,48 @@ func (s *Scraper) fetchAndPublishEvent(ctx context.Context, basicEvent event.Dis
 	}
 	s.Stats.EventsPublished++
 	log.Printf("Queued event %d: %s", basicEvent.EventID, detailEvent.Title)
+	return nil
+}
+
+// completeDetail fills what the detail page left out from the card that
+// pointed to it and from where it was fetched.
+func (s *Scraper) completeDetail(detailEvent *event.Discovered, basicEvent event.Discovered, detailURL, hubSlug string) {
+	// Ensure URL is absolute (override any relative URL from parsing)
+	if detailEvent.URL == "" {
+		detailEvent.URL = detailURL
+	} else if !strings.HasPrefix(detailEvent.URL, "http") {
+		// If URL is relative, make it absolute
+		detailEvent.URL = s.baseURL + detailEvent.URL
+	}
+
+	// Detail pages don't self-link via itemprop="url", so parse.ParseEventDetail
+	// can't derive a slug from the page body — fall back to the slug we
+	// already know from the hub/search card that pointed us here.
+	if detailEvent.Slug == "" {
+		detailEvent.Slug = basicEvent.Slug
+	}
+
+	// Belt-and-braces: if some detail page variant lacks both the
+	// microdata image and the header thumb anchor parse.ParseEventDetail looks
+	// for, fall back to the poster already seen on the hub/search card.
+	if detailEvent.ImageURL == "" {
+		detailEvent.ImageURL = basicEvent.ImageURL
+	}
+
+	detailEvent.Reason = event.ReasonDiscovered
+	detailEvent.HubSlug = hubSlug
+}
+
+// validateDetail rejects (as errSkip) an event missing a required field.
+func validateDetail(detailEvent *event.Discovered, eventID int64) error {
+	for _, f := range []struct{ name, value string }{
+		{"title", detailEvent.Title},
+		{"url", detailEvent.URL},
+		{"slug", detailEvent.Slug},
+	} {
+		if f.value == "" {
+			return fmt.Errorf("%w: event %d missing required field: %s", errSkip, eventID, f.name)
+		}
+	}
 	return nil
 }
