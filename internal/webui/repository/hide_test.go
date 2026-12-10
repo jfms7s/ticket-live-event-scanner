@@ -21,13 +21,9 @@ func TestHideEventKeepsRowOutOfTheAPI(t *testing.T) {
 	now := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 
 	for _, id := range []int64{1, 2} {
-		if _, err := db.ExecContext(ctx, `INSERT INTO events (id, slug, title, url, event_date) VALUES (?, 'e', 'Event', 'https://x', '2030-01-01')`, id); err != nil {
-			t.Fatal(err)
-		}
+		mustExec(t, db, `INSERT INTO events (id, slug, title, url, event_date) VALUES (?, 'e', 'Event', 'https://x', '2030-01-01')`, id)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO notifications (event_id, status, triggered_by) VALUES (1, 'sent', 'scraper')`); err != nil {
-		t.Fatal(err)
-	}
+	mustExec(t, db, `INSERT INTO notifications (event_id, status, triggered_by) VALUES (1, 'sent', 'scraper')`)
 
 	if err := HideEvent(ctx, db, 1); err != nil {
 		t.Fatalf("HideEvent: %v", err)
@@ -48,22 +44,25 @@ func TestHideEventKeepsRowOutOfTheAPI(t *testing.T) {
 		t.Errorf("SetEventPurchased(hidden) err = %v, want sql.ErrNoRows", err)
 	}
 
-	var rows, notifs int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE id = 1 AND hidden = 1`).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM notifications WHERE event_id = 1`).Scan(&notifs); err != nil {
-		t.Fatal(err)
-	}
+	rows := count(t, db, `SELECT COUNT(*) FROM events WHERE id = 1 AND hidden = 1`)
+	notifs := count(t, db, `SELECT COUNT(*) FROM notifications WHERE event_id = 1`)
 	if rows != 1 || notifs != 1 {
 		t.Errorf("after hide: hidden rows = %d, notifications = %d; want 1 and 1 (kept as the dedup record)", rows, notifs)
 	}
 
-	if err := HideEvent(ctx, db, 1); !errors.Is(err, sql.ErrNoRows) {
-		t.Errorf("HideEvent twice err = %v, want sql.ErrNoRows", err)
+}
+
+func TestHideEventReportsAnEventThatIsNotVisible(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	mustExec(t, db, `INSERT INTO events (id, slug, title, url) VALUES (1, 'e', 'Event', 'https://x')`)
+	if err := HideEvent(context.Background(), db, 1); err != nil {
+		t.Fatalf("HideEvent: %v", err)
 	}
-	if err := HideEvent(ctx, db, 999); !errors.Is(err, sql.ErrNoRows) {
-		t.Errorf("HideEvent(missing) err = %v, want sql.ErrNoRows", err)
+	for name, id := range map[string]int64{"twice": 1, "missing": 999} {
+		if err := HideEvent(context.Background(), db, id); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("HideEvent(%s) err = %v, want sql.ErrNoRows", name, err)
+		}
 	}
 }
 
