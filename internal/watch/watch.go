@@ -78,17 +78,9 @@ func Parse(raw string) (string, error) {
 	if raw == "" {
 		return "", errors.New("a hub URL or slug is required")
 	}
-	path := raw
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return "", errors.New("not a valid URL")
-		}
-		host := strings.ToLower(u.Hostname())
-		if (u.Scheme != "https" && u.Scheme != "http") || (host != "www.ticketline.pt" && host != "ticketline.pt") {
-			return "", errors.New("only ticketline.pt hub pages can be watched")
-		}
-		path = u.Path
+	path, err := hubPath(raw)
+	if err != nil {
+		return "", err
 	}
 	path = strings.Trim(path, "/")
 	slug := path
@@ -102,6 +94,33 @@ func Parse(raw string) (string, error) {
 		return "", errors.New("the hub slug must end in its ticketline.pt event ID, like <name>-98164")
 	}
 	return slug, nil
+}
+
+// hubPath returns the path of a hub URL, or raw itself if it is not a URL. It
+// rejects a URL that is not an http(s) ticketline.pt one.
+func hubPath(raw string) (string, error) {
+	if !strings.Contains(raw, "://") {
+		return raw, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", errors.New("not a valid URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if (u.Scheme != "https" && u.Scheme != "http") || (host != "www.ticketline.pt" && host != "ticketline.pt") {
+		return "", errors.New("only ticketline.pt hub pages can be watched")
+	}
+	return u.Path, nil
+}
+
+// sameHub reports whether two slugs are one hub: the same spelling, or the
+// same ticketline id.
+func sameHub(a, b string) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	id := parse.ExtractIDFromSlug(a)
+	return id != 0 && parse.ExtractIDFromSlug(b) == id
 }
 
 // List returns every watch, oldest first.
@@ -168,9 +187,8 @@ func Add(ctx context.Context, db *sql.DB, slug, label string, now time.Time, lim
 	}
 	// Two slugs with one ticketline id are the same hub (the run log is
 	// keyed by id), whatever their spelling.
-	id := parse.ExtractIDFromSlug(slug)
 	for _, e := range existing {
-		if strings.EqualFold(e.Slug, slug) || (id != 0 && parse.ExtractIDFromSlug(e.Slug) == id) {
+		if sameHub(e.Slug, slug) {
 			return Watch{}, ErrDuplicate
 		}
 	}
@@ -291,31 +309,43 @@ func Resolve(ctx context.Context, db *sql.DB, seed []string, now time.Time) ([]s
 			continue
 		}
 		known[slug] = true
-		out = append(out, slug)
-		if _, err := Parse(slug); err != nil {
-			continue
-		}
-		// The seed is the operator's own list, so the dashboard's cap on
-		// enabled watches does not apply to it.
-		switch _, err := Add(ctx, db, slug, "", now, 0); {
-		case err == nil:
+		var seeded bool
+		out, seeded = seedHub(ctx, db, out, slug, now)
+		if seeded {
 			added++
-		case errors.Is(err, ErrDuplicate):
-			// The same hub is already a watch (another spelling, or a
-			// concurrent run seeded it just now): scrape it only if that
-			// watch is enabled.
-			out = out[:len(out)-1]
-			if w, ok := enabledSameHub(ctx, db, slug); ok && !slices.Contains(out, w) {
-				out = append(out, w)
-			}
-		default:
-			log.Printf("WARN could not seed watch %s: %v", slug, err)
 		}
 	}
 	if added > 0 {
 		log.Printf("Seeded %d watch(es) from TICKETLINE_HUB_PAGES", added)
 	}
 	return out, nil
+}
+
+// seedHub adds the seed hub slug to out and inserts it as a watch. It reports
+// whether a watch was inserted.
+func seedHub(ctx context.Context, db *sql.DB, out []string, slug string, now time.Time) ([]string, bool) {
+	out = append(out, slug)
+	if _, err := Parse(slug); err != nil {
+		return out, false
+	}
+	// The seed is the operator's own list, so the dashboard's cap on
+	// enabled watches does not apply to it.
+	_, err := Add(ctx, db, slug, "", now, 0)
+	switch {
+	case err == nil:
+		return out, true
+	case errors.Is(err, ErrDuplicate):
+		// The same hub is already a watch (another spelling, or a
+		// concurrent run seeded it just now): scrape it only if that
+		// watch is enabled.
+		out = out[:len(out)-1]
+		if w, ok := enabledSameHub(ctx, db, slug); ok && !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	default:
+		log.Printf("WARN could not seed watch %s: %v", slug, err)
+	}
+	return out, false
 }
 
 // enabledSameHub returns the slug of an enabled watch for the same hub as
@@ -325,9 +355,8 @@ func enabledSameHub(ctx context.Context, db *sql.DB, slug string) (string, bool)
 	if err != nil {
 		return "", false
 	}
-	id := parse.ExtractIDFromSlug(slug)
 	for _, w := range ws {
-		if w.Enabled && (strings.EqualFold(w.Slug, slug) || (id != 0 && parse.ExtractIDFromSlug(w.Slug) == id)) {
+		if w.Enabled && sameHub(w.Slug, slug) {
 			return w.Slug, true
 		}
 	}

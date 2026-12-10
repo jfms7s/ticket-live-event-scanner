@@ -14,39 +14,10 @@ import (
 // notifications and its status computed as of now, optionally filtered by
 // status: "" (all), "active", or "finished".
 func ListEvents(ctx context.Context, db *sql.DB, status string, now time.Time) ([]EventResponse, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+eventColumns+`
-		FROM events
-		WHERE hidden = 0
-		ORDER BY discovered_at DESC`)
+	events, err := queryEvents(ctx, db, status, now)
 	if err != nil {
-		return nil, fmt.Errorf("query events: %w", err)
+		return nil, err
 	}
-
-	// Scan every row first and close rows before issuing any further
-	// queries. Issuing the notifications query (a second db.QueryContext on
-	// the same *sql.DB) while these rows are still open would deadlock:
-	// under a constrained connection pool (e.g. MaxOpenConns=1, as in tests)
-	// the nested query can never get a connection because the outer Rows is
-	// holding the only one, while the outer loop can't finish until the
-	// nested query returns.
-	var events []EventResponse
-	for rows.Next() {
-		e, err := scanEvent(rows, now)
-		if err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("scan row: %w", err)
-		}
-		if status != "" && e.Status != status {
-			continue
-		}
-		events = append(events, e)
-	}
-
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, fmt.Errorf("rows error: %w", err)
-	}
-	rows.Close()
 
 	// One query for every event's notifications, not one per event.
 	byEvent, err := listNotificationsByEvent(ctx, db)
@@ -59,10 +30,42 @@ func ListEvents(ctx context.Context, db *sql.DB, status string, now time.Time) (
 			events[i].Notifications = notifs
 		}
 	}
-	if events == nil {
-		events = []EventResponse{}
-	}
+	return events, nil
+}
 
+// queryEvents returns the visible events, newest first, that match status
+// ("" matches all), never nil.
+//
+// It scans every row and closes the rows before returning, so the caller can
+// issue further queries. Issuing the notifications query (a second
+// db.QueryContext on the same *sql.DB) while these rows are still open would
+// deadlock: under a constrained connection pool (e.g. MaxOpenConns=1, as in
+// tests) the nested query can never get a connection because the outer Rows
+// is holding the only one, while the outer loop can't finish until the
+// nested query returns.
+func queryEvents(ctx context.Context, db *sql.DB, status string, now time.Time) ([]EventResponse, error) {
+	rows, err := db.QueryContext(ctx, `SELECT `+eventColumns+`
+		FROM events
+		WHERE hidden = 0
+		ORDER BY discovered_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("query events: %w", err)
+	}
+	defer rows.Close()
+
+	events := []EventResponse{}
+	for rows.Next() {
+		e, err := scanEvent(rows, now)
+		if err != nil {
+			return nil, fmt.Errorf("scan row: %w", err)
+		}
+		if status == "" || e.Status == status {
+			events = append(events, e)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("rows error: %w", err)
+	}
 	return events, nil
 }
 
@@ -123,27 +126,11 @@ func SetEventPurchased(ctx context.Context, db *sql.DB, id int64, purchased bool
 	}
 	defer tx.Rollback()
 
-	query := `UPDATE events SET purchased = 0 WHERE id = ? AND hidden = 0 AND purchased <> 0`
-	if purchased {
-		query = `UPDATE events SET purchased = 1, invite_status = 'pending', invite_error = NULL WHERE id = ? AND hidden = 0 AND purchased = 0`
-	}
-	result, err := tx.ExecContext(ctx, query, id)
+	changed, err = updatePurchased(ctx, tx, id, purchased)
 	if err != nil {
-		return false, fmt.Errorf("update purchased: %w", err)
+		return false, err
 	}
-
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("rows affected: %w", err)
-	}
-	if rows > 0 {
-		// The invite is queued in the same transaction as the flag, so
-		// "purchased, invite pending" can never exist without its email.
-		if purchased {
-			if err := outbox.EnqueueInvite(ctx, tx, id, time.Now()); err != nil {
-				return false, err
-			}
-		}
+	if changed {
 		if err := tx.Commit(); err != nil {
 			return false, fmt.Errorf("commit: %w", err)
 		}
@@ -161,6 +148,35 @@ func SetEventPurchased(ctx context.Context, db *sql.DB, id int64, purchased bool
 		return false, fmt.Errorf("check event exists: %w", err)
 	}
 	return false, nil
+}
+
+// updatePurchased sets the flag inside tx, and queues the invite email when it
+// marks the event purchased. It reports whether the flag changed.
+func updatePurchased(ctx context.Context, tx *sql.Tx, id int64, purchased bool) (bool, error) {
+	query := `UPDATE events SET purchased = 0 WHERE id = ? AND hidden = 0 AND purchased <> 0`
+	if purchased {
+		query = `UPDATE events SET purchased = 1, invite_status = 'pending', invite_error = NULL WHERE id = ? AND hidden = 0 AND purchased = 0`
+	}
+	result, err := tx.ExecContext(ctx, query, id)
+	if err != nil {
+		return false, fmt.Errorf("update purchased: %w", err)
+	}
+
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("rows affected: %w", err)
+	}
+	if rows == 0 {
+		return false, nil
+	}
+	// The invite is queued in the same transaction as the flag, so
+	// "purchased, invite pending" can never exist without its email.
+	if purchased {
+		if err := outbox.EnqueueInvite(ctx, tx, id, time.Now()); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // HideEvent is the dashboard's Remove: it hides an event from the API and

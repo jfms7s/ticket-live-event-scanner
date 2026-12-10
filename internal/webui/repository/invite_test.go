@@ -44,14 +44,39 @@ func TestNewEventHasNoInviteStatus(t *testing.T) {
 	}
 }
 
+// purchase calls SetEventPurchased, failing the test on an error, and returns
+// whether the flag changed.
+func purchase(t *testing.T, db *sql.DB, id int64, purchased bool) bool {
+	t.Helper()
+	changed, err := SetEventPurchased(context.Background(), db, id, purchased)
+	if err != nil {
+		t.Fatalf("SetEventPurchased(%v): %v", purchased, err)
+	}
+	return changed
+}
+
+// wantInvite fails the test unless the event's invite state is (status, errMsg);
+// "" means nil.
+func wantInvite(t *testing.T, db *sql.DB, id int64, status, errMsg string) {
+	t.Helper()
+	gotStatus, gotErr := readInvite(t, db, id)
+	nilIfEmpty := func(s string) string {
+		if s == "" {
+			return "<nil>"
+		}
+		return s
+	}
+	if strOrNil(gotStatus) != nilIfEmpty(status) || strOrNil(gotErr) != nilIfEmpty(errMsg) {
+		t.Fatalf("invite = (%s, %s), want (%s, %s)", strOrNil(gotStatus), strOrNil(gotErr), nilIfEmpty(status), nilIfEmpty(errMsg))
+	}
+}
+
 func TestSetEventPurchasedMarksInvitePending(t *testing.T) {
 	db := setupTestDB(t)
 	ctx := context.Background()
 	insertInviteTestEvent(t, db, 1)
 
-	if _, err := SetEventPurchased(ctx, db, 1, true); err != nil {
-		t.Fatalf("SetEventPurchased: %v", err)
-	}
+	purchase(t, db, 1, true)
 	if status, _ := readInvite(t, db, 1); strOrNil(status) != "pending" {
 		t.Fatalf("invite_status = %s, want pending", strOrNil(status))
 	}
@@ -61,11 +86,7 @@ func TestSetEventPurchasedMarksInvitePending(t *testing.T) {
 	if err := setInvite(ctx, db, 1, "failed", "smtp down"); err != nil {
 		t.Fatalf("setInvite: %v", err)
 	}
-	changed, err := SetEventPurchased(ctx, db, 1, true)
-	if err != nil {
-		t.Fatalf("SetEventPurchased again: %v", err)
-	}
-	if changed {
+	if purchase(t, db, 1, true) {
 		t.Errorf("SetEventPurchased(true) on a purchased event reported changed")
 	}
 	if status, _ := readInvite(t, db, 1); strOrNil(status) != "failed" {
@@ -74,17 +95,11 @@ func TestSetEventPurchasedMarksInvitePending(t *testing.T) {
 
 	// A failed invite is reset to pending (with its error cleared) by a
 	// real re-purchase (untick, tick), since that publishes a new invite.
-	if _, err := SetEventPurchased(ctx, db, 1, false); err != nil {
-		t.Fatalf("SetEventPurchased(false): %v", err)
+	purchase(t, db, 1, false)
+	if !purchase(t, db, 1, true) {
+		t.Fatalf("SetEventPurchased re-purchase reported no change, want changed")
 	}
-	changed, err = SetEventPurchased(ctx, db, 1, true)
-	if err != nil || !changed {
-		t.Fatalf("SetEventPurchased re-purchase = (%v, %v), want (true, nil)", changed, err)
-	}
-	status, errMsg := readInvite(t, db, 1)
-	if strOrNil(status) != "pending" || errMsg != nil {
-		t.Fatalf("invite = (%s, %s), want (pending, <nil>)", strOrNil(status), strOrNil(errMsg))
-	}
+	wantInvite(t, db, 1, "pending", "")
 }
 
 func TestSetEventPurchasedReportsChange(t *testing.T) {
@@ -101,11 +116,7 @@ func TestSetEventPurchasedReportsChange(t *testing.T) {
 		{false, true},
 		{false, false},
 	} {
-		changed, err := SetEventPurchased(ctx, db, 1, step.purchased)
-		if err != nil {
-			t.Fatalf("step %d: SetEventPurchased(%v): %v", i, step.purchased, err)
-		}
-		if changed != step.want {
+		if changed := purchase(t, db, 1, step.purchased); changed != step.want {
 			t.Errorf("step %d: SetEventPurchased(%v) changed = %v, want %v", i, step.purchased, changed, step.want)
 		}
 	}
@@ -120,19 +131,13 @@ func TestSetEventNotPurchasedKeepsInviteStatus(t *testing.T) {
 	ctx := context.Background()
 	insertInviteTestEvent(t, db, 1)
 
-	if _, err := SetEventPurchased(ctx, db, 1, true); err != nil {
-		t.Fatalf("SetEventPurchased: %v", err)
-	}
+	purchase(t, db, 1, true)
 	if err := setInvite(ctx, db, 1, "sent", ""); err != nil {
 		t.Fatalf("setInvite: %v", err)
 	}
-	if _, err := SetEventPurchased(ctx, db, 1, false); err != nil {
-		t.Fatalf("SetEventPurchased(false): %v", err)
-	}
+	purchase(t, db, 1, false)
 	// The invite already went out; unticking doesn't unsend it.
-	if status, _ := readInvite(t, db, 1); strOrNil(status) != "sent" {
-		t.Fatalf("invite_status = %s, want sent", strOrNil(status))
-	}
+	wantInvite(t, db, 1, "sent", "")
 }
 
 func TestListEventsIncludesInvite(t *testing.T) {

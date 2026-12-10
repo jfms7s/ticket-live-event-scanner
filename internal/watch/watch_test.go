@@ -83,7 +83,7 @@ func testDB(t *testing.T, withTable bool) *sql.DB {
 	return db
 }
 
-func TestAddListUpdate(t *testing.T) {
+func TestAddInsertsAnEnabledWatchAndRejectsADuplicate(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
 
 	w, err := Add(ctx, db, "a-1", "Maia", now, 0)
@@ -93,9 +93,16 @@ func TestAddListUpdate(t *testing.T) {
 	if _, err := Add(ctx, db, "a-1", "again", now, 0); !errors.Is(err, ErrDuplicate) {
 		t.Errorf("duplicate Add error = %v, want ErrDuplicate", err)
 	}
+}
+
+func TestUpdateChangesEnabledAndLabel(t *testing.T) {
+	db, ctx := testDB(t, true), context.Background()
+	if _, err := Add(ctx, db, "a-1", "Maia", now, 0); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
 
 	off := false
-	w, err = Update(ctx, db, "a-1", &off, nil, 0)
+	w, err := Update(ctx, db, "a-1", &off, nil, 0)
 	if err != nil || w.Enabled || w.Label != "Maia" {
 		t.Errorf("Update(disable) = %+v, %v", w, err)
 	}
@@ -111,6 +118,48 @@ func TestAddListUpdate(t *testing.T) {
 	got, err := Disabled(ctx, db)
 	if err != nil || !reflect.DeepEqual(got, map[string]bool{"a-1": true}) {
 		t.Errorf("Disabled = %v, %v", got, err)
+	}
+}
+
+func TestWritesFailOnAClosedDatabase(t *testing.T) {
+	db, ctx := testDB(t, true), context.Background()
+	db.Close()
+	on := true
+	if _, err := Add(ctx, db, "a-1", "", now, 0); err == nil {
+		t.Error("Add on a closed database: want an error")
+	}
+	if _, err := Update(ctx, db, "a-1", &on, nil, 0); err == nil {
+		t.Error("Update on a closed database: want an error")
+	}
+	if _, err := List(ctx, db); err == nil {
+		t.Error("List on a closed database: want an error")
+	}
+	if _, err := Disabled(ctx, db); err == nil {
+		t.Error("Disabled on a closed database: want an error")
+	}
+	if h, ok := enabledSameHub(ctx, db, "a-1"); ok {
+		t.Errorf("enabledSameHub on a closed database = %q, true", h)
+	}
+}
+
+func TestCheckLimitFailsOnADatabaseError(t *testing.T) {
+	db := testDB(t, false) // no watches table
+	if err := checkLimit(context.Background(), db, 1); err == nil {
+		t.Error("checkLimit without a table: want an error")
+	}
+}
+
+func TestSlugRejectsUnusableInput(t *testing.T) {
+	for _, in := range []string{"https://%zz", "https://www.ticketline.pt/", "/", "///"} {
+		if got := Slug(in); got != "" {
+			t.Errorf("Slug(%q) = %q, want empty", in, got)
+		}
+	}
+}
+
+func TestParseRejectsAnUnparsableURL(t *testing.T) {
+	if got, err := Parse("https://%zz/evento/fado-hub-500"); err == nil {
+		t.Errorf("Parse = %q, nil; want an error", got)
 	}
 }
 
@@ -207,16 +256,22 @@ func TestAddRejectsTheSameHubIDUnderAnotherSlug(t *testing.T) {
 	}
 }
 
-// The limit counts enabled watches: a disabled one frees a place, and
-// re-enabling one is refused like adding one.
-func TestAddAndEnableStopAtTheLimit(t *testing.T) {
-	db, ctx := testDB(t, true), context.Background()
-	const limit = 2
-	for _, slug := range []string{"a-1", "b-2"} {
-		if _, err := Add(ctx, db, slug, "", now, limit); err != nil {
+// addN adds each slug under limit, failing the test on an error.
+func addN(t *testing.T, db *sql.DB, limit int, slugs ...string) {
+	t.Helper()
+	for _, slug := range slugs {
+		if _, err := Add(context.Background(), db, slug, "", now, limit); err != nil {
 			t.Fatalf("Add(%s) = %v", slug, err)
 		}
 	}
+}
+
+// The limit counts enabled watches: a disabled one frees a place, and
+// re-enabling one is refused like adding one.
+func TestAddStopsAtTheLimit(t *testing.T) {
+	db, ctx := testDB(t, true), context.Background()
+	const limit = 2
+	addN(t, db, limit, "a-1", "b-2")
 	if _, err := Add(ctx, db, "c-3", "", now, limit); !errors.Is(err, ErrTooManyEnabled) {
 		t.Fatalf("Add past the limit error = %v, want ErrTooManyEnabled", err)
 	}
@@ -224,6 +279,19 @@ func TestAddAndEnableStopAtTheLimit(t *testing.T) {
 		t.Errorf("a refused Add left %d watches, want 2", len(ws))
 	}
 
+	off := false
+	if _, err := Update(ctx, db, "a-1", &off, nil, limit); err != nil {
+		t.Fatal(err)
+	}
+	addN(t, db, limit, "c-3") // a disabled watch freed a place
+	// No limit (the TICKETLINE_HUB_PAGES seed).
+	addN(t, db, 0, "d-4")
+}
+
+func TestEnableStopsAtTheLimit(t *testing.T) {
+	db, ctx := testDB(t, true), context.Background()
+	const limit = 2
+	addN(t, db, limit, "a-1", "b-2")
 	on, off := true, false
 	// Enabling a watch that is already enabled takes no new place.
 	if _, err := Update(ctx, db, "a-1", &on, nil, limit); err != nil {
@@ -232,9 +300,7 @@ func TestAddAndEnableStopAtTheLimit(t *testing.T) {
 	if _, err := Update(ctx, db, "a-1", &off, nil, limit); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Add(ctx, db, "c-3", "", now, limit); err != nil {
-		t.Fatalf("Add after disabling one = %v", err)
-	}
+	addN(t, db, limit, "c-3")
 
 	label := "renamed"
 	if _, err := Update(ctx, db, "a-1", &on, &label, limit); !errors.Is(err, ErrTooManyEnabled) {
@@ -249,11 +315,6 @@ func TestAddAndEnableStopAtTheLimit(t *testing.T) {
 	}
 	if _, err := Update(ctx, db, "missing-9", &on, nil, limit); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("Update(enable missing) error = %v, want sql.ErrNoRows", err)
-	}
-
-	// No limit (the TICKETLINE_HUB_PAGES seed).
-	if _, err := Add(ctx, db, "d-4", "", now, 0); err != nil {
-		t.Errorf("Add without a limit = %v", err)
 	}
 }
 
