@@ -197,6 +197,9 @@ func serve(ctx context.Context, cancel context.CancelFunc, db *sql.DB, ch channe
 		shutdownAll(server, cancel, background, httpStopTimeout, backgroundStopTimeout)
 		return nil
 	case err := <-serverErr:
+		// Drop the connections still open, so no handler runs against the
+		// database after run closes it.
+		server.Close()
 		return abort(cancel, background, err)
 	}
 }
