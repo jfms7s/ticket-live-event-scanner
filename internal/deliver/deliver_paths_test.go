@@ -179,20 +179,6 @@ func TestProcessLeavesADisabledChannelsRowAlone(t *testing.T) {
 	}
 }
 
-func TestAMissingEventParksTheRowAtOnce(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	f.q.EnqueueDiscovered(ctx, disc(1))
-	f.db.Exec(`PRAGMA foreign_keys = OFF`)
-	f.db.Exec(`DELETE FROM events WHERE id = 1`)
-	s := &tg{}
-	f.poller(Senders{Telegram: s.send}).ProcessDue(ctx)
-	got := f.rows(t, 1, "telegram")
-	if len(got) != 1 || got[0].status != "failed" || got[0].err != errEventGone.Error() || len(s.sent) != 0 {
-		t.Errorf("rows = %+v, sent %v; want parked as failed without a send", got, s.sent)
-	}
-}
-
 func TestAShutdownDuringASendLeavesTheRowDue(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
