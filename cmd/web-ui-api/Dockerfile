@@ -2,7 +2,7 @@
 
 # Stage 1: Build the dashboard. The output is architecture-independent, so
 # build natively instead of under QEMU for arm64.
-FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend
+FROM --platform=$BUILDPLATFORM node:25-alpine AS frontend
 
 WORKDIR /app
 
