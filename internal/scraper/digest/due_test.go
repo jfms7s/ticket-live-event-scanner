@@ -145,6 +145,16 @@ func sentWeeks(t *testing.T, db *sql.DB) string {
 	return strings.Join(out, ",")
 }
 
+// tick runs SendIfDue at each of the given Lisbon times, failing on error.
+func tick(t *testing.T, h *Handled, db *sql.DB, snd *recordingSender, ats ...string) {
+	t.Helper()
+	for _, at := range ats {
+		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A pod that was down on Sunday evening posts the missed digest when it
 // starts on Monday, once; a second start does not post it again, and the
 // next Sunday's goes out as usual.
@@ -154,9 +164,7 @@ func TestSendIfDueCatchesUpAMissedSunday(t *testing.T) {
 	snd := &recordingSender{}
 	h := &Handled{}
 
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-09 08:00:00")); err != nil {
-		t.Fatal(err)
-	}
+	tick(t, h, db, snd, "2026-11-09 08:00:00")
 	if len(snd.texts) != 1 || !strings.Contains(snd.texts[0], "week of 2 – 8 Nov") {
 		t.Fatalf("posted %q, want one digest for the week of 2 – 8 Nov", snd.texts)
 	}
@@ -165,18 +173,12 @@ func TestSendIfDueCatchesUpAMissedSunday(t *testing.T) {
 	}
 
 	// A second start, and the hourly ticks of the rest of the week.
-	for _, at := range []string{"2026-11-09 08:05:00", "2026-11-09 09:00:00", "2026-11-15 18:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tick(t, h, db, snd, "2026-11-09 08:05:00", "2026-11-09 09:00:00", "2026-11-15 18:00:00")
 	if len(snd.texts) != 1 {
 		t.Fatalf("posted %d digests, want 1", len(snd.texts))
 	}
 
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-15 19:00:00")); err != nil {
-		t.Fatal(err)
-	}
+	tick(t, h, db, snd, "2026-11-15 19:00:00")
 	if len(snd.texts) != 2 || !strings.Contains(snd.texts[1], "week of 9 – 15 Nov") {
 		t.Errorf("posted %q, want the next Sunday's digest as the second", snd.texts)
 	}
@@ -188,11 +190,7 @@ func TestSendIfDueSundayTickAndRestartSendOnce(t *testing.T) {
 	markSent(t, db, "2026-W44")
 	snd := &recordingSender{}
 	h := &Handled{}
-	for _, at := range []string{"2026-11-08 19:00:00", "2026-11-08 19:00:30", "2026-11-08 19:42:00", "2026-11-08 20:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tick(t, h, db, snd, "2026-11-08 19:00:00", "2026-11-08 19:00:30", "2026-11-08 19:42:00", "2026-11-08 20:00:00")
 	if len(snd.texts) != 1 {
 		t.Errorf("posted %d digests, want 1", len(snd.texts))
 	}
@@ -212,11 +210,7 @@ func TestSendIfDueRetriesAFailedSendOnALaterTick(t *testing.T) {
 	}
 
 	snd.err = nil
-	for _, at := range []string{"2026-11-08 20:00:00", "2026-11-08 21:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tick(t, h, db, snd, "2026-11-08 20:00:00", "2026-11-08 21:00:00")
 	if len(snd.texts) != 1 {
 		t.Errorf("posted %d digests, want 1 (the retry)", len(snd.texts))
 	}
@@ -228,17 +222,11 @@ func TestSendIfDueFirstDeploymentWaitsForSunday(t *testing.T) {
 	db := testDB(t)
 	snd := &recordingSender{}
 	h := &Handled{}
-	for _, at := range []string{"2026-11-11 12:00:00", "2026-11-15 18:00:00"} {
-		if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, at)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	tick(t, h, db, snd, "2026-11-11 12:00:00", "2026-11-15 18:00:00")
 	if len(snd.texts) != 0 {
 		t.Fatalf("posted %d digests before Sunday 19:00 on an empty table, want 0", len(snd.texts))
 	}
-	if err := SendIfDue(context.Background(), h, db, fakeLog{}, snd.send, lis(t, "2026-11-15 19:00:00")); err != nil {
-		t.Fatal(err)
-	}
+	tick(t, h, db, snd, "2026-11-15 19:00:00")
 	if len(snd.texts) != 1 || sentWeeks(t, db) != "2026-W46" {
 		t.Errorf("posted %d, digests = %s; want one digest for 2026-W46", len(snd.texts), sentWeeks(t, db))
 	}

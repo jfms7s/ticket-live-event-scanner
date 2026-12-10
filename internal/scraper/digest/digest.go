@@ -114,6 +114,12 @@ func midnight(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 }
 
+// newEvent is an event discovered within the last week.
+type newEvent struct {
+	title string
+	at    time.Time
+}
+
 func (d *Digest) addEvents(ctx context.Context, db *sql.DB, today, now time.Time) error {
 	rows, err := db.QueryContext(ctx,
 		`SELECT title, venue, event_date, purchased, discovered_at FROM events WHERE hidden = 0`)
@@ -124,10 +130,6 @@ func (d *Digest) addEvents(ctx context.Context, db *sql.DB, today, now time.Time
 
 	end := today.AddDate(0, 0, upcomingDays)
 	weekAgo := now.Add(-7 * 24 * time.Hour)
-	type newEvent struct {
-		title string
-		at    time.Time
-	}
 	var news []newEvent
 	for rows.Next() {
 		var (
@@ -151,20 +153,33 @@ func (d *Digest) addEvents(ctx context.Context, db *sql.DB, today, now time.Time
 		return fmt.Errorf("iterate events: %w", err)
 	}
 
-	slices.SortStableFunc(d.Upcoming, func(a, b Session) int {
-		if c := a.Day.Compare(b.Day); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.Time, b.Time); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Title, b.Title)
-	})
+	d.setUpcoming()
+	d.setNew(news)
+	return nil
+}
+
+// setUpcoming orders the collected sessions, records the total and applies
+// the cap.
+func (d *Digest) setUpcoming() {
+	slices.SortStableFunc(d.Upcoming, compareSessions)
 	d.UpcomingTotal = len(d.Upcoming)
 	if len(d.Upcoming) > maxUpcoming {
 		d.Upcoming = d.Upcoming[:maxUpcoming]
 	}
+}
 
+func compareSessions(a, b Session) int {
+	if c := a.Day.Compare(b.Day); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Time, b.Time); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Title, b.Title)
+}
+
+// setNew records the count and the newest titles, up to the cap.
+func (d *Digest) setNew(news []newEvent) {
 	slices.SortStableFunc(news, func(a, b newEvent) int { return b.at.Compare(a.at) })
 	d.NewCount = len(news)
 	for _, n := range news {
@@ -173,7 +188,6 @@ func (d *Digest) addEvents(ctx context.Context, db *sql.DB, today, now time.Time
 		}
 		d.NewTitles = append(d.NewTitles, n.title)
 	}
-	return nil
 }
 
 func (d *Digest) addRuns(ctx context.Context, log RunLog, now time.Time) error {

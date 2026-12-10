@@ -18,65 +18,84 @@ func Format(d Digest) string {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "🗓 <b>Ticket scanner · week of %s</b>\n", weekRange(d))
+	writeUpcoming(&b, d)
+	writeNew(&b, d)
+	writeHubs(&b, d)
+	writeRuns(&b, d)
 
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func writeUpcoming(b *strings.Builder, d Digest) {
 	b.WriteString("\n<b>Next 14 days</b>\n")
 	if d.UpcomingTotal == 0 {
 		b.WriteString("No sessions in the next 14 days\n")
 	}
 	for _, s := range d.Upcoming {
-		b.WriteString(s.Day.Format("Mon 2 Jan"))
-		if s.Time != "" {
-			b.WriteString(" " + s.Time)
-		}
-		b.WriteString(" · " + escape(cut(s.Title)))
-		if s.Venue != "" {
-			b.WriteString(" · " + escape(cut(s.Venue)))
-		}
-		if s.Purchased {
-			b.WriteString(" ✅")
-		}
-		b.WriteString("\n")
+		b.WriteString(upcomingLine(s))
 	}
 	if more := d.UpcomingTotal - len(d.Upcoming); more > 0 {
-		fmt.Fprintf(&b, "+%d more\n", more)
+		fmt.Fprintf(b, "+%d more\n", more)
 	}
+}
 
+func upcomingLine(s Session) string {
+	var b strings.Builder
+	b.WriteString(s.Day.Format("Mon 2 Jan"))
+	if s.Time != "" {
+		b.WriteString(" " + s.Time)
+	}
+	b.WriteString(" · " + escape(cut(s.Title)))
+	if s.Venue != "" {
+		b.WriteString(" · " + escape(cut(s.Venue)))
+	}
+	if s.Purchased {
+		b.WriteString(" ✅")
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+func writeNew(b *strings.Builder, d Digest) {
 	if d.NewCount == 0 {
 		b.WriteString("\n<b>Nothing new this week</b>\n")
-	} else {
-		fmt.Fprintf(&b, "\n<b>New this week: %d</b>\n", d.NewCount)
-		for _, t := range d.NewTitles {
-			b.WriteString("• " + escape(cut(t)) + "\n")
+		return
+	}
+	fmt.Fprintf(b, "\n<b>New this week: %d</b>\n", d.NewCount)
+	for _, t := range d.NewTitles {
+		b.WriteString("• " + escape(cut(t)) + "\n")
+	}
+	if more := d.NewCount - len(d.NewTitles); more > 0 {
+		fmt.Fprintf(b, "+%d more\n", more)
+	}
+}
+
+func writeHubs(b *strings.Builder, d Digest) {
+	if len(d.Hubs) == 0 {
+		return
+	}
+	b.WriteString("\n<b>Hubs</b>\n")
+	for i, h := range d.Hubs {
+		if i == maxHubs {
+			fmt.Fprintf(b, "+%d more\n", len(d.Hubs)-maxHubs)
+			break
 		}
-		if more := d.NewCount - len(d.NewTitles); more > 0 {
-			fmt.Fprintf(&b, "+%d more\n", more)
+		b.WriteString(escape(cut(HubName(h.Slug))) + ": ")
+		if h.Failed {
+			fmt.Fprintf(b, "last run failed (%d upcoming before)\n", h.Upcoming)
+		} else {
+			fmt.Fprintf(b, "%d upcoming\n", h.Upcoming)
 		}
 	}
+}
 
-	if len(d.Hubs) > 0 {
-		b.WriteString("\n<b>Hubs</b>\n")
-		for i, h := range d.Hubs {
-			if i == maxHubs {
-				fmt.Fprintf(&b, "+%d more\n", len(d.Hubs)-maxHubs)
-				break
-			}
-			b.WriteString(escape(cut(HubName(h.Slug))) + ": ")
-			if h.Failed {
-				fmt.Fprintf(&b, "last run failed (%d upcoming before)\n", h.Upcoming)
-			} else {
-				fmt.Fprintf(&b, "%d upcoming\n", h.Upcoming)
-			}
-		}
-	}
-
-	// Always shown: a quiet week and a dead scraper must not read alike.
+// writeRuns is always shown: a quiet week and a dead scraper must not read alike.
+func writeRuns(b *strings.Builder, d Digest) {
 	if d.Runs == 0 {
 		b.WriteString("\n⚠️ <b>No scraper run in the last 7 days</b>: the scanner is not watching anything.\n")
-	} else {
-		fmt.Fprintf(&b, "\n<b>Runs</b>: %s, %d failed\n", plural(d.Runs, "run"), d.FailedRuns)
+		return
 	}
-
-	return strings.TrimRight(b.String(), "\n")
+	fmt.Fprintf(b, "\n<b>Runs</b>: %s, %d failed\n", plural(d.Runs, "run"), d.FailedRuns)
 }
 
 // weekRange is "27 Oct – 2 Nov", or "3 – 9 Nov" within one month.
