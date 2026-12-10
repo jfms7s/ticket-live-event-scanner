@@ -65,4 +65,8 @@ describe('getSortValue', () => {
     expect(getSortValue(event({ purchased: true }), 'purchased')).toBe(1);
     expect(getSortValue(event({ purchased: false }), 'purchased')).toBe(0);
   });
+
+  it('sorts an unknown key as an empty string', () => {
+    expect(getSortValue(event({}), 'nope' as never)).toBe('');
+  });
 });
