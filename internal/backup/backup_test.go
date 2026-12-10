@@ -600,7 +600,11 @@ func TestRunLogsAnUnfinishedCopyItCannotRemove(t *testing.T) {
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Errorf("restore permissions: %v", err)
+		}
+	})
 
 	if err := newBackup(t, db, dir, dbPath, at).Run(context.Background()); err == nil {
 		t.Error("Run in a read-only directory succeeded")
