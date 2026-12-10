@@ -3,39 +3,67 @@ package api
 import (
 	"context"
 	"database/sql"
-	"github.com/jfms7s/ticket-live-event-scanner/internal/store"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
-	"time"
 
-	_ "modernc.org/sqlite"
+	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
+	"github.com/jfms7s/ticket-live-event-scanner/internal/store"
 )
 
-// setupTestDB creates a file-based SQLite database for testing.
-// Using file-based DB instead of :memory: to avoid connection pool issues
+// setupTestDB creates a migrated, file-based SQLite database in a temp dir.
 func setupTestDB(t *testing.T) *sql.DB {
-	// Use file-based SQLite database for unit tests with URI=true for better control
-	tempDir := t.TempDir()
-	dbPath := "file:" + tempDir + "/test.db?cache=shared"
-
-	db, err := sql.Open("sqlite", dbPath)
+	t.Helper()
+	db, err := store.Open(context.Background(), store.Options{Path: filepath.Join(t.TempDir(), "test.db"), AllowEmpty: true})
 	if err != nil {
 		t.Fatalf("Failed to open test database: %v", err)
 	}
-
-	// Limit connection pool to avoid database locking issues in tests
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	// Set reasonable timeouts
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	// Create tables directly for testing
-	if err := store.Migrate(ctx, db); err != nil {
-		t.Fatalf("Failed to setup test schema: %v", err)
-	}
-
+	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+// plainServer serves the API mux (no custom-header check) over a fresh
+// database.
+func plainServer(t *testing.T) (*App, *httptest.Server) {
+	t.Helper()
+	db := setupTestDB(t)
+	app := &App{db: db, queue: &outbox.Queue{DB: db}}
+	srv := httptest.NewServer(app.NewMux())
+	t.Cleanup(srv.Close)
+	return app, srv
+}
+
+// insertEvent adds a minimal event.
+func insertEvent(t *testing.T, db *sql.DB, id int64, slug string) {
+	t.Helper()
+	if _, err := db.Exec(`
+		INSERT INTO events (id, slug, title, url, discovered_at)
+		VALUES (?, ?, ?, 'http://example.com', '2026-08-17T09:00:00Z')
+	`, id, slug, "Title "+slug); err != nil {
+		t.Fatalf("Failed to insert test event %d: %v", id, err)
+	}
+}
+
+// getJSON GETs path, requires 200 and decodes the body into out.
+func getJSON(t *testing.T, srv *httptest.Server, path string, out any) {
+	t.Helper()
+	code, body := send(t, srv, http.MethodGet, path, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s, want 200", path, code, body)
+	}
+	if err := json.Unmarshal([]byte(body), out); err != nil {
+		t.Fatalf("GET %s: decode %q: %v", path, body, err)
+	}
+}
+
+// expectStatus sends the request and requires the status.
+func expectStatus(t *testing.T, srv *httptest.Server, method, path, body string, want int) {
+	t.Helper()
+	if code, resp := send(t, srv, method, path, body); code != want {
+		t.Fatalf("%s %s = %d %s, want %d", method, path, code, resp, want)
+	}
 }
 
 // queued counts the notifications queued for a channel, whatever their

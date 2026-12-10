@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,43 +43,66 @@ func send(t *testing.T, srv *httptest.Server, method, path, body string) (int, s
 	return resp.StatusCode, string(b)
 }
 
+// sendWatch sends the request, requires want and decodes the watch answered.
+func sendWatch(t *testing.T, srv *httptest.Server, method, path, body string, want int) watchResponse {
+	t.Helper()
+	code, resp := send(t, srv, method, path, body)
+	var w watchResponse
+	if code != want || json.Unmarshal([]byte(resp), &w) != nil {
+		t.Fatalf("%s %s = %d %s, want %d", method, path, code, resp, want)
+	}
+	return w
+}
+
 func TestAddListAndUpdateWatches(t *testing.T) {
 	_, srv := watchesServer(t)
 
-	if code, body := send(t, srv, http.MethodGet, "/api/watches", ""); code != http.StatusOK || strings.TrimSpace(body) != "[]" {
-		t.Fatalf("empty list = %d %q, want 200 []", code, body)
-	}
+	requireEnabledStates(t, srv)
 
-	code, body := send(t, srv, http.MethodPost, "/api/watches", `{"url":"https://www.ticketline.pt/evento/fado-hub-500/","label":"  Fado  "}`)
-	if code != http.StatusCreated {
-		t.Fatalf("POST = %d %s", code, body)
-	}
-	var added watchResponse
-	if err := json.Unmarshal([]byte(body), &added); err != nil {
-		t.Fatal(err)
-	}
+	added := sendWatch(t, srv, http.MethodPost, "/api/watches", `{"url":"https://www.ticketline.pt/evento/fado-hub-500/","label":"  Fado  "}`, http.StatusCreated)
 	if added.Slug != "fado-hub-500" || added.Label != "Fado" || !added.Enabled || added.HubID != 500 {
 		t.Errorf("added = %+v", added)
 	}
 
-	if code, _ := send(t, srv, http.MethodPost, "/api/watches", `{"url":"fado-hub-500"}`); code != http.StatusConflict {
-		t.Errorf("duplicate POST = %d, want 409", code)
+	expectStatus(t, srv, http.MethodPost, "/api/watches", `{"url":"fado-hub-500"}`, http.StatusConflict)
+
+	for _, c := range []struct{ body, label string }{
+		{`{"enabled":false}`, "Fado"},
+		{`{"label":"Fado Lisboa"}`, "Fado Lisboa"},
+	} {
+		if u := sendWatch(t, srv, http.MethodPatch, "/api/watches/fado-hub-500", c.body, http.StatusOK); u.Enabled || u.Label != c.label {
+			t.Errorf("PATCH %s = %+v", c.body, u)
+		}
 	}
 
-	code, body = send(t, srv, http.MethodPatch, "/api/watches/fado-hub-500", `{"enabled":false}`)
-	var updated watchResponse
-	if code != http.StatusOK || json.Unmarshal([]byte(body), &updated) != nil || updated.Enabled || updated.Label != "Fado" {
-		t.Errorf("PATCH enabled=false = %d %s", code, body)
-	}
-	code, body = send(t, srv, http.MethodPatch, "/api/watches/fado-hub-500", `{"label":"Fado Lisboa"}`)
-	if code != http.StatusOK || json.Unmarshal([]byte(body), &updated) != nil || updated.Enabled || updated.Label != "Fado Lisboa" {
-		t.Errorf("PATCH label = %d %s", code, body)
-	}
+	requireEnabledStates(t, srv, false)
+}
 
-	_, body = send(t, srv, http.MethodGet, "/api/watches", "")
+// requireEnabledStates checks the listed watches' enabled flags, in order.
+func requireEnabledStates(t *testing.T, srv *httptest.Server, want ...bool) {
+	t.Helper()
 	var list []watchResponse
-	if err := json.Unmarshal([]byte(body), &list); err != nil || len(list) != 1 || list[0].Enabled {
-		t.Errorf("list = %s, %v", body, err)
+	getJSON(t, srv, "/api/watches", &list)
+	got := make([]bool, len(list))
+	for i, w := range list {
+		got[i] = w.Enabled
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("enabled states = %v, want %v (list %+v)", got, want, list)
+	}
+}
+
+// TestWatchRoutesAnswer500WhenTheDatabaseFails covers the internal-error
+// answer of the watch routes.
+func TestWatchRoutesAnswer500WhenTheDatabaseFails(t *testing.T) {
+	app, srv := watchesServer(t)
+	app.db.Close()
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/watches", ""},
+		{http.MethodPost, "/api/watches", `{"url":"fado-hub-500"}`},
+		{http.MethodPatch, "/api/watches/fado-hub-500", `{"enabled":false}`},
+	} {
+		expectStatus(t, srv, c.method, c.path, c.body, http.StatusInternalServerError)
 	}
 }
 
@@ -163,6 +187,37 @@ func TestTheWatchPastTheCapIsRefused(t *testing.T) {
 	}
 }
 
+// postConcurrently POSTs a distinct watch from each of n goroutines, calls
+// release once wait returns (long enough for the requests to reach the lock;
+// well inside the 5 s busy_timeout they wait on it with) and returns the
+// status codes.
+func postConcurrently(t *testing.T, srv *httptest.Server, n int, wait func(), release func() error) []int {
+	t.Helper()
+	codes := make([]int, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/watches", strings.NewReader(fmt.Sprintf(`{"url":"racer-%d"}`, 900+i)))
+			req.Header.Set(CustomHeader, "test")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+			codes[i] = resp.StatusCode
+		}()
+	}
+	wait()
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	return codes
+}
+
 // Concurrent adds at the cap cannot both take the last place: the count and
 // the insert share one IMMEDIATE transaction on the production DSN. Another
 // connection holds the write lock while the requests arrive and lets go once
@@ -191,30 +246,7 @@ func TestConcurrentAddsCannotPassTheCap(t *testing.T) {
 	}
 
 	const racers = 8
-	codes := make([]int, racers)
-	var wg sync.WaitGroup
-	for i := range racers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/watches", strings.NewReader(fmt.Sprintf(`{"url":"racer-%d"}`, 900+i)))
-			req.Header.Set(CustomHeader, "test")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			resp.Body.Close()
-			codes[i] = resp.StatusCode
-		}()
-	}
-	// Long enough for the requests to reach the lock; well inside the 5 s
-	// busy_timeout they wait on it with.
-	time.Sleep(200 * time.Millisecond)
-	if err := lock.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	wg.Wait()
+	codes := postConcurrently(t, srv, racers, func() { time.Sleep(200 * time.Millisecond) }, lock.Commit)
 
 	created := 0
 	for _, c := range codes {

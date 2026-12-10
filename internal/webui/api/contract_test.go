@@ -119,12 +119,7 @@ func TestNotificationResponseJSONUnchanged(t *testing.T) {
 }
 
 func TestErrorResponsesAreJSON(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	app := &App{db: db, queue: &outbox.Queue{DB: db}}
-	server := httptest.NewServer(app.NewMux())
-	defer server.Close()
+	_, server := plainServer(t)
 
 	cases := []struct {
 		path      string
