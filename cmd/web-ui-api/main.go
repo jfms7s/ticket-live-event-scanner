@@ -20,7 +20,9 @@ import (
 	"context"
 	"database/sql"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -52,59 +54,115 @@ import (
 // Kubernetes' 30 s grace period (the HTTP server gets 10 s before it).
 const backgroundStopTimeout = 15 * time.Second
 
+// httpStopTimeout bounds how long shutdown waits for in-flight HTTP requests.
+const httpStopTimeout = 10 * time.Second
+
+// options are what run needs from its caller: the parsed flags, the loaded
+// configuration, and the pieces a test replaces (the delivery channels, the
+// shutdown trigger).
+type options struct {
+	scrapeOnce bool
+	digestOnce bool
+	cfg        config.Config
+	// channels builds the delivery channels; it is called once the database
+	// is open (channels.FromEnv in production).
+	channels func() channels.Channels
+	// stop is called once the server is up and returns the channel whose
+	// closing starts the shutdown (SIGINT or SIGTERM in production).
+	stop func() <-chan struct{}
+	// onListen, when set, is told the address the server listens on.
+	onListen func(net.Addr)
+}
+
 func main() {
 	scrapeOnce := flag.Bool("scrape-once", false, "run one discovery now and exit (a manual scrape: kubectl exec ... --scrape-once)")
 	digestOnce := flag.Bool("digest-once", false, "post this week's digest now and exit (it takes the week's slot: Sunday's scheduled digest is then not sent again)")
 	flag.Parse()
 
-	cfg := config.Load()
+	err := run(context.Background(), options{
+		scrapeOnce: *scrapeOnce,
+		digestOnce: *digestOnce,
+		cfg:        config.Load(),
+		channels:   channels.FromEnv,
+		stop:       signalStop,
+	})
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
+// signalStop returns a channel that is closed on the first SIGINT or SIGTERM.
+func signalStop() <-chan struct{} {
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	stop := make(chan struct{})
+	go func() {
+		<-sigChan
+		close(stop)
+	}()
+	return stop
+}
+
+// run opens the database and then either does the manual run the flags ask
+// for or serves until o.stop fires, shutting down in order. The returned
+// error is fatal: main logs it and exits non-zero.
+func run(ctx context.Context, o options) error {
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	// Open the SQLite database and migrate the schema. An empty one is
 	// refused unless DATABASE_ALLOW_EMPTY: a wrong or unmounted volume must
 	// not look like a fresh install (every session would be announced again).
 	db, err := store.Open(ctx, store.Options{
-		Path:       cfg.DatabasePath,
-		AllowEmpty: cfg.DatabaseAllowEmpty,
+		Path:       o.cfg.DatabasePath,
+		AllowEmpty: o.cfg.DatabaseAllowEmpty,
 	})
 	if err != nil {
-		log.Fatalf("Failed to open the database: %v", err)
+		return fmt.Errorf("Failed to open the database: %w", err)
 	}
 	defer db.Close()
 
-	ch := channels.FromEnv()
-	runLog := runs.SQLStore{DB: db}
-
-	// A manual run: do the job on this process's database and exit, without
-	// serving or sending. What a scrape queues is sent by the running
-	// server's poller within seconds.
-	if *scrapeOnce || *digestOnce {
-		scfg, err := scraperconfig.Load()
-		if err != nil {
-			log.Fatalf("Scraper configuration: %v", err)
-		}
-		deps := job.Deps{Config: scfg, DB: db, Queue: &outbox.Queue{DB: db}, SendDigest: ch.Digest}
-		if *scrapeOnce {
-			if err := job.Scrape(ctx, deps); err != nil {
-				log.Fatalf("Scrape failed: %v", err)
-			}
-		}
-		if *digestOnce {
-			if err := job.Digest(ctx, deps); err != nil {
-				log.Fatalf("Digest failed: %v", err)
-			}
-		}
-		return
+	ch := o.channels()
+	if o.scrapeOnce || o.digestOnce {
+		return manualRun(ctx, db, ch, o)
 	}
+	return serve(ctx, cancel, db, ch, o)
+}
+
+// manualRun does the job the flags ask for on this process's database and
+// returns, without serving or sending. What a scrape queues is sent by the
+// running server's poller within seconds.
+func manualRun(ctx context.Context, db *sql.DB, ch channels.Channels, o options) error {
+	scfg, err := scraperconfig.Load()
+	if err != nil {
+		return fmt.Errorf("Scraper configuration: %w", err)
+	}
+	deps := job.Deps{Config: scfg, DB: db, Queue: &outbox.Queue{DB: db}, SendDigest: ch.Digest}
+	if o.scrapeOnce {
+		if err := job.Scrape(ctx, deps); err != nil {
+			return fmt.Errorf("Scrape failed: %w", err)
+		}
+	}
+	if o.digestOnce {
+		if err := job.Digest(ctx, deps); err != nil {
+			return fmt.Errorf("Digest failed: %w", err)
+		}
+	}
+	return nil
+}
+
+// serve starts the delivery poller, the schedulers, the backup and the HTTP
+// server, waits for o.stop, and shuts them down. cancel stops the poller and
+// the jobs.
+func serve(ctx context.Context, cancel context.CancelFunc, db *sql.DB, ch channels.Channels, o options) error {
+	cfg := o.cfg
+	runLog := runs.SQLStore{DB: db}
 
 	// The delivery poller sends what the outbox holds.
 	poller := deliver.New(db, ch.Senders, ch.TelegramGap)
-	var background sync.WaitGroup
-	background.Add(1)
+	pollerDone := make(chan struct{})
 	go func() {
-		defer background.Done()
+		defer close(pollerDone)
 		poller.Run(ctx)
 	}()
 
@@ -114,13 +172,49 @@ func main() {
 	// The daily database backup, when BACKUP_DIR is set.
 	backupDone, backups := backup.Start(ctx, db, cfg.BackupDir, cfg.DatabasePath)
 
-	// Setup HTTP server
 	app := api.NewApp(db, poller.Nudge)
 	if backups != nil {
 		app.SetBackups(backups)
 	}
 	app.SetNotifierStatus(ch.Enabled)
 	app.SetRuns(runs.NewReader(runLog))
+	server := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           buildHandler(app, cfg),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	background := allDone(pollerDone, schedulersDone, backupDone)
+	serverErr := make(chan error, 1)
+	if err := startServer(server, o.onListen, serverErr); err != nil {
+		return abort(cancel, background, err)
+	}
+	select {
+	case <-o.stop():
+		shutdownAll(server, cancel, background, httpStopTimeout, backgroundStopTimeout)
+		return nil
+	case err := <-serverErr:
+		// Drop the connections still open, so no handler runs against the
+		// database after run closes it.
+		server.Close()
+		return abort(cancel, background, err)
+	}
+}
+
+// abort stops the background work after the server failed and returns err.
+func abort(cancel context.CancelFunc, background <-chan struct{}, err error) error {
+	cancel()
+	stopBackground(background, backgroundStopTimeout)
+	return err
+}
+
+// buildHandler sets up the app's middleware and returns the handler the
+// server serves: the dashboard and the API behind the CSRF header guard and
+// the rate limit, and CORS outermost when an origin is configured.
+func buildHandler(app *api.App, cfg config.Config) http.Handler {
 	// No authentication yet: keep any one client from flooding the routes
 	// that send messages and emails or add scrape load.
 	app.SetRateLimiter(api.NewRateLimiter(cfg.TrustedProxies))
@@ -138,36 +232,34 @@ func main() {
 		// answered before the header check.
 		handler = api.CORSMiddleware(handler, cfg.CORSOrigin)
 	}
+	return handler
+}
 
-	// Timeouts keep a slow or idle client from holding connections open
-	// on a small pod.
-	server := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+// startServer binds the server's address and serves in the background. A
+// bind failure is returned; a later serve failure is sent to serverErr.
+func startServer(server *http.Server, onListen func(net.Addr), serverErr chan<- error) error {
+	ln, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return fmt.Errorf("Server error: %w", err)
 	}
-
-	// Start server in a goroutine
+	if onListen != nil {
+		onListen(ln.Addr())
+	}
 	go func() {
-		log.Printf("Starting HTTP server on %s", cfg.ListenAddr)
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("Server error: %v", err)
+		log.Printf("Starting HTTP server on %s", server.Addr)
+		if err := server.Serve(ln); err != nil && err != http.ErrServerClosed {
+			serverErr <- fmt.Errorf("Server error: %w", err)
 		}
 	}()
+	return nil
+}
 
-	// Wait for shutdown signal
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	<-sigChan
-
-	// Order matters: stop HTTP, stop the poller and the jobs and wait for
-	// the work in hand, and only then let the deferred db.Close run. Both
-	// waits stay inside Kubernetes' 30 s grace period.
+// shutdownAll stops HTTP, stops the poller and the jobs and waits for the
+// work in hand, and only then returns so the caller's deferred db.Close runs.
+// Both waits stay inside Kubernetes' 30 s grace period.
+func shutdownAll(server *http.Server, cancel context.CancelFunc, background <-chan struct{}, httpTimeout, bgTimeout time.Duration) {
 	log.Println("Shutting down: stopping the HTTP server...")
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), httpTimeout)
 	defer shutdownCancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("Server shutdown error: %v", err)
@@ -175,15 +267,15 @@ func main() {
 
 	log.Println("Shutting down: stopping the poller and the scheduled jobs...")
 	cancel()
-	pollerDone := make(chan struct{})
-	go func() {
-		background.Wait()
-		close(pollerDone)
-	}()
-	if shutdown.WaitOrTimeout(allDone(pollerDone, schedulersDone, backupDone), backgroundStopTimeout) {
+	stopBackground(background, bgTimeout)
+}
+
+// stopBackground waits up to timeout for the background work to finish.
+func stopBackground(background <-chan struct{}, timeout time.Duration) {
+	if shutdown.WaitOrTimeout(background, timeout) {
 		log.Println("Stopped; closing the database")
 	} else {
-		log.Printf("Still busy after %v; closing the database anyway", backgroundStopTimeout)
+		log.Printf("Still busy after %v; closing the database anyway", timeout)
 	}
 }
 
@@ -230,35 +322,22 @@ func startSchedulers(ctx context.Context, db *sql.DB, queue *outbox.Queue, sendD
 	// unless a run finished a moment ago: a pod stuck restarting must not
 	// hit ticketline.pt on every start.
 	atStart := !ranRecently(ctx, reader, startupGap)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		schedule.Run(ctx, schedule.System{}, schedule.Job{
-			Name: "scrape", Timeout: job.ScrapeTimeout,
-			Run: func(ctx context.Context) error { return job.Scrape(ctx, deps) },
-		}, schedule.Hourly(), atStart)
-	}()
+	jobs := []struct {
+		job     schedule.Job
+		atStart bool
+	}{{scrapeJob(deps), atStart}}
 	if digestOn {
+		jobs = append(jobs, struct {
+			job     schedule.Job
+			atStart bool
+		}{digestJob(deps), true})
+	}
+	var wg sync.WaitGroup
+	for _, j := range jobs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			// At start-up and at the top of every hour, the digest is sent if
-			// one is due (from Sunday 19:00 Lisbon to Monday 19:00 unless it
-			// is sent; see digest.SendIfDue), so a Sunday missed while the
-			// pod was down or restarting is caught up. The hour tick at 19:00
-			// is Sunday's scheduled send. This one goroutine is the only
-			// in-process sender, so two checks never race.
-			schedule.Run(ctx, schedule.System{}, schedule.Job{
-				Name: "digest", Timeout: 5 * time.Minute,
-				// Retry a failure a few times now; the next tick tries again.
-				// The week is claimed before each post: a retry after a post
-				// Telegram refused claims it again, and one after an unknown
-				// outcome finds it claimed and posts nothing.
-				Run: func(ctx context.Context) error {
-					return schedule.Retry(ctx, schedule.System{}, 3, 30*time.Second, func(ctx context.Context) error { return job.DigestIfDue(ctx, deps) })
-				},
-			}, schedule.Hourly(), true)
+			schedule.Run(ctx, schedule.System{}, j.job, schedule.Hourly(), j.atStart)
 		}()
 	}
 	go func() {
@@ -266,6 +345,33 @@ func startSchedulers(ctx context.Context, db *sql.DB, queue *outbox.Queue, sendD
 		close(done)
 	}()
 	return done
+}
+
+// scrapeJob is the hourly discovery.
+func scrapeJob(deps job.Deps) schedule.Job {
+	return schedule.Job{
+		Name: "scrape", Timeout: job.ScrapeTimeout,
+		Run: func(ctx context.Context) error { return job.Scrape(ctx, deps) },
+	}
+}
+
+// digestJob checks at start-up and at the top of every hour whether the
+// digest is due (from Sunday 19:00 Lisbon to Monday 19:00 unless it is sent;
+// see digest.SendIfDue), so a Sunday missed while the pod was down or
+// restarting is caught up. The hour tick at 19:00 is Sunday's scheduled
+// send. The one goroutine running it is the only in-process sender, so two
+// checks never race.
+func digestJob(deps job.Deps) schedule.Job {
+	return schedule.Job{
+		Name: "digest", Timeout: 5 * time.Minute,
+		// Retry a failure a few times now; the next tick tries again.
+		// The week is claimed before each post: a retry after a post
+		// Telegram refused claims it again, and one after an unknown
+		// outcome finds it claimed and posts nothing.
+		Run: func(ctx context.Context) error {
+			return schedule.Retry(ctx, schedule.System{}, 3, 30*time.Second, func(ctx context.Context) error { return job.DigestIfDue(ctx, deps) })
+		},
+	}
 }
 
 // envOff reports whether the environment variable name is set to "false"
