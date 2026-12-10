@@ -29,12 +29,19 @@ func badDatePage(w http.ResponseWriter, _ *http.Request) {
 // skipRun is one scraper process over db (a fresh one when nil).
 func skipRun(t *testing.T, site *hubSite, db *sql.DB, pub *recordingPublisher) (*Scraper, error) {
 	t.Helper()
-	cfg := config.Config{UserAgent: "test", HubPages: []string{hubSlug}}
-	s := newScraper(cfg, site.srv.URL, db, pub)
-	if err := s.LoadKnownIDs(context.Background()); err != nil {
+	s, err := loadedScraper(t, site, db, pub)
+	if err != nil {
 		return s, err
 	}
 	return s, s.Discover(context.Background())
+}
+
+// loadedScraper is a fresh Scraper over db that has loaded its known set.
+func loadedScraper(t *testing.T, site *hubSite, db *sql.DB, pub *recordingPublisher) (*Scraper, error) {
+	t.Helper()
+	cfg := config.Config{UserAgent: "test", HubPages: []string{hubSlug}}
+	s := newScraper(cfg, site.srv.URL, db, pub)
+	return s, s.LoadKnownIDs(context.Background())
 }
 
 func TestDiscoverSkipsASessionMissingItsTitle(t *testing.T) {

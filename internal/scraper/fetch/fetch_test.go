@@ -68,10 +68,7 @@ func TestFetchRefusesRedirectToDisallowedPath(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	f := New("test-agent", 5*time.Second)
-	if _, err := f.Fetch(context.Background(), srv.URL+"/evento/a", srv.URL); err == nil {
-		t.Fatal("Fetch: expected an error for a redirect to a disallowed path, got nil")
-	}
+	requireFetchError(t, srv, "a redirect to a disallowed path")
 }
 
 func TestFetchStopsRedirectLoop(t *testing.T) {
@@ -100,8 +97,14 @@ func TestFetchRejectsNonOK(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	requireFetchError(t, srv, "a non-200 response")
+}
+
+// requireFetchError fails the test unless fetching /evento/a from srv errors.
+func requireFetchError(t *testing.T, srv *httptest.Server, what string) {
+	t.Helper()
 	f := New("test-agent", 5*time.Second)
 	if _, err := f.Fetch(context.Background(), srv.URL+"/evento/a", srv.URL); err == nil {
-		t.Fatal("Fetch: expected an error for a non-200 response, got nil")
+		t.Fatalf("Fetch: expected an error for %s, got nil", what)
 	}
 }

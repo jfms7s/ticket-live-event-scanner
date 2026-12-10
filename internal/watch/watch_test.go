@@ -95,6 +95,15 @@ func TestAddInsertsAnEnabledWatchAndRejectsADuplicate(t *testing.T) {
 	}
 }
 
+// checkDisabledWithLabel reports an Update that failed or left the watch
+// enabled or under another label.
+func checkDisabledWithLabel(t *testing.T, step string, w Watch, err error, label string) {
+	t.Helper()
+	if err != nil || w.Enabled || w.Label != label {
+		t.Errorf("Update(%s) = %+v, %v", step, w, err)
+	}
+}
+
 func TestUpdateChangesEnabledAndLabel(t *testing.T) {
 	db, ctx := testDB(t, true), context.Background()
 	if _, err := Add(ctx, db, "a-1", "Maia", now, 0); err != nil {
@@ -103,14 +112,10 @@ func TestUpdateChangesEnabledAndLabel(t *testing.T) {
 
 	off := false
 	w, err := Update(ctx, db, "a-1", &off, nil, 0)
-	if err != nil || w.Enabled || w.Label != "Maia" {
-		t.Errorf("Update(disable) = %+v, %v", w, err)
-	}
+	checkDisabledWithLabel(t, "disable", w, err, "Maia")
 	label := "Maia hub"
 	w, err = Update(ctx, db, "a-1", nil, &label, 0)
-	if err != nil || w.Enabled || w.Label != "Maia hub" {
-		t.Errorf("Update(label) = %+v, %v", w, err)
-	}
+	checkDisabledWithLabel(t, "label", w, err, "Maia hub")
 	if _, err := Update(ctx, db, "missing-9", &off, nil, 0); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("Update(missing) error = %v, want sql.ErrNoRows", err)
 	}
