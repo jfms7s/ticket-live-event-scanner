@@ -49,3 +49,39 @@ func TestParseCIDRsRejectsTrustingEveryAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadReadsTheEnvironment(t *testing.T) {
+	t.Setenv("DATABASE_PATH", "/tmp/x.db")
+	t.Setenv("DATABASE_ALLOW_EMPTY", "true")
+	t.Setenv("BACKUP_DIR", "/backups")
+	t.Setenv("LISTEN_ADDR", ":9090")
+	t.Setenv("CORS_ORIGIN", "https://dash.example")
+	t.Setenv("TRUSTED_PROXY_CIDRS", "10.1.2.3/8")
+
+	got := Load()
+	want := Config{
+		DatabasePath:       "/tmp/x.db",
+		DatabaseAllowEmpty: true,
+		BackupDir:          "/backups",
+		ListenAddr:         ":9090",
+		CORSOrigin:         "https://dash.example",
+		TrustedProxies:     []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Load() = %+v, want %+v", got, want)
+	}
+}
+
+func TestLoadDefaults(t *testing.T) {
+	t.Setenv("DATABASE_PATH", "/tmp/x.db")
+	t.Setenv("DATABASE_ALLOW_EMPTY", "")
+	t.Setenv("BACKUP_DIR", "")
+	t.Setenv("LISTEN_ADDR", "")
+	t.Setenv("CORS_ORIGIN", "")
+	t.Setenv("TRUSTED_PROXY_CIDRS", "")
+
+	got := Load()
+	if got.ListenAddr != ":8080" || got.DatabaseAllowEmpty || got.BackupDir != "" || got.CORSOrigin != "" || got.TrustedProxies != nil {
+		t.Errorf("Load() defaults = %+v", got)
+	}
+}

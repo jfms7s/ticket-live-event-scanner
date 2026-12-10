@@ -140,16 +140,7 @@ func (l *RateLimiter) allow(client, route string) (bool, time.Duration) {
 	if known {
 		cTokens = c.tokensAt(clientBudget, now)
 	}
-	var rt *bucket
-	rTokens := math.Inf(1)
-	if route != "" {
-		if rt = l.routes[route]; rt == nil {
-			// Routes are the fixed set of mutating patterns: no bound needed.
-			rt = &bucket{tokens: float64(routeBudget.burst), last: now}
-			l.routes[route] = rt
-		}
-		rTokens = rt.tokensAt(routeBudget, now)
-	}
+	rt, rTokens := l.routeBucket(route, now)
 	if cTokens < 1 || rTokens < 1 {
 		d := wait(clientBudget, cTokens)
 		if rt != nil {
@@ -170,6 +161,21 @@ func (l *RateLimiter) allow(client, route string) (bool, time.Duration) {
 		rt.tokens, rt.last = rTokens-1, now
 	}
 	return true, 0
+}
+
+// routeBucket returns route's bucket, creating it on first use, and its
+// tokens now; nil and +Inf when route is empty (no per-route budget).
+func (l *RateLimiter) routeBucket(route string, now time.Time) (*bucket, float64) {
+	if route == "" {
+		return nil, math.Inf(1)
+	}
+	rt := l.routes[route]
+	if rt == nil {
+		// Routes are the fixed set of mutating patterns: no bound needed.
+		rt = &bucket{tokens: float64(routeBudget.burst), last: now}
+		l.routes[route] = rt
+	}
+	return rt, rt.tokensAt(routeBudget, now)
 }
 
 // sweepIdle forgets every client bucket that has refilled completely: it

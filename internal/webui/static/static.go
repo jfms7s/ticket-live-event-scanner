@@ -82,38 +82,49 @@ func Handler(fsys fs.FS) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-		if name == "" {
-			name = indexName
-		}
-		f, ok := files[name]
-		if !ok && path.Ext(name) == "" && !isAPI(name) {
-			f, ok = files[indexName]
-		}
+		f, ok := lookup(files, r.URL.Path)
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-
-		h := w.Header()
-		h.Set("Content-Type", f.contentType)
-		h.Set("Cache-Control", f.cache)
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		h.Set("Content-Security-Policy", csp)
-		body := f.data
-		if f.gzip != nil {
-			h.Add("Vary", "Accept-Encoding")
-			if acceptsGzip(r) {
-				body = f.gzip
-				h.Set("Content-Encoding", "gzip")
-			}
-		}
-		h.Set("Content-Length", strconv.Itoa(len(body)))
-		if r.Method == http.MethodGet {
-			_, _ = w.Write(body)
-		}
+		serveFile(w, r, f, csp)
 	})
+}
+
+// lookup finds the file for a request path, falling back to index.html for
+// extension-less paths the API does not own.
+func lookup(files map[string]*file, urlPath string) (*file, bool) {
+	name := strings.TrimPrefix(path.Clean("/"+urlPath), "/")
+	if name == "" {
+		name = indexName
+	}
+	f, ok := files[name]
+	if !ok && path.Ext(name) == "" && !isAPI(name) {
+		f, ok = files[indexName]
+	}
+	return f, ok
+}
+
+// serveFile writes f with the cache, security and (when accepted) gzip headers.
+func serveFile(w http.ResponseWriter, r *http.Request, f *file, csp string) {
+	h := w.Header()
+	h.Set("Content-Type", f.contentType)
+	h.Set("Cache-Control", f.cache)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	h.Set("Content-Security-Policy", csp)
+	body := f.data
+	if f.gzip != nil {
+		h.Add("Vary", "Accept-Encoding")
+		if acceptsGzip(r) {
+			body = f.gzip
+			h.Set("Content-Encoding", "gzip")
+		}
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(body)
+	}
 }
 
 // isAPI reports paths owned by the API, which must 404 rather than fall back

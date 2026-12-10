@@ -3,7 +3,6 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
-	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,11 +59,7 @@ func getInvite(t *testing.T, server *httptest.Server, id string) (status, errMsg
 }
 
 func TestSetPurchasedMarksInvitePending(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	app := &App{db: db, queue: &outbox.Queue{DB: db}}
-	server := httptest.NewServer(app.NewMux())
-	defer server.Close()
+	app, server := plainServer(t)
 	insertPlainEvent(t, app, "5")
 
 	if status, _ := getInvite(t, server, "5"); status != nil {
@@ -83,11 +78,8 @@ func TestSetPurchasedMarksInvitePending(t *testing.T) {
 // queued, the event is not marked purchased (it would otherwise show an
 // invite that will never be sent).
 func TestSetPurchasedIsAtomicWithItsInvite(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	app := &App{db: db, queue: &outbox.Queue{DB: db}}
-	server := httptest.NewServer(app.NewMux())
-	defer server.Close()
+	app, server := plainServer(t)
+	db := app.db
 	insertPlainEvent(t, app, "6")
 	if _, err := db.Exec(`CREATE TRIGGER refuse_invite BEFORE INSERT ON notifications BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
 		t.Fatal(err)
@@ -111,11 +103,8 @@ func TestSetPurchasedIsAtomicWithItsInvite(t *testing.T) {
 // Ticking an already-purchased event (a double submit, or a client retry)
 // changes nothing, so it must not send a second invite.
 func TestSetPurchasedTwicePublishesOnce(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	app := &App{db: db, queue: &outbox.Queue{DB: db}}
-	server := httptest.NewServer(app.NewMux())
-	defer server.Close()
+	app, server := plainServer(t)
+	db := app.db
 	insertPlainEvent(t, app, "7")
 
 	patchPurchased(t, server, "7", `{"purchased":true}`)
@@ -129,11 +118,8 @@ func TestSetPurchasedTwicePublishesOnce(t *testing.T) {
 // Unticking and ticking again is a real re-purchase (and the way to retry
 // a failed invite), so it publishes again and resets the invite to pending.
 func TestSetPurchasedAgainAfterUntickPublishesAgain(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	app := &App{db: db, queue: &outbox.Queue{DB: db}}
-	server := httptest.NewServer(app.NewMux())
-	defer server.Close()
+	app, server := plainServer(t)
+	db := app.db
 	insertPlainEvent(t, app, "8")
 
 	patchPurchased(t, server, "8", `{"purchased":true}`)
@@ -154,11 +140,8 @@ func TestSetPurchasedAgainAfterUntickPublishesAgain(t *testing.T) {
 
 // Unticking never publishes.
 func TestSetNotPurchasedDoesNotPublish(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-	app := &App{db: db, queue: &outbox.Queue{DB: db}}
-	server := httptest.NewServer(app.NewMux())
-	defer server.Close()
+	app, server := plainServer(t)
+	db := app.db
 	insertPlainEvent(t, app, "9")
 
 	patchPurchased(t, server, "9", `{"purchased":false}`)

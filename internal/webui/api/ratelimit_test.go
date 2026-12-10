@@ -59,13 +59,31 @@ func do(h http.Handler, method, path, remoteAddr string, header map[string]strin
 	return rec
 }
 
+// retriggerLimited sends a retrigger from client and reports whether it got a 429.
+func retriggerLimited(h http.Handler, client string) bool {
+	return do(h, http.MethodPost, "/api/events/1/retrigger", client, nil).Code == http.StatusTooManyRequests
+}
+
+// requireGETsUnlimited checks GET routes are never limited, even for a
+// client that has used up its budget.
+func requireGETsUnlimited(t *testing.T, h http.Handler, client string) {
+	t.Helper()
+	for i := 0; i < 3*clientBudget.burst; i++ {
+		for _, path := range []string{"/api/events", "/api/events/1", "/api/watches", "/api/notifications", "/healthz"} {
+			if rec := do(h, http.MethodGet, path, client, nil); rec.Code == http.StatusTooManyRequests {
+				t.Fatalf("GET %s was limited", path)
+			}
+		}
+	}
+}
+
 func TestRetriggerPastTheClientBudgetIs429WithRetryAfter(t *testing.T) {
 	l, clock := newTestLimiter(t)
 	h := limitedApp(t, l)
 	const me, other = "192.0.2.1:5000", "198.51.100.7:6000"
 
 	for i := 0; i < clientBudget.burst; i++ {
-		if rec := do(h, http.MethodPost, "/api/events/1/retrigger", me, nil); rec.Code == http.StatusTooManyRequests {
+		if retriggerLimited(h, me) {
 			t.Fatalf("request %d of %d was limited", i+1, clientBudget.burst)
 		}
 	}
@@ -81,47 +99,48 @@ func TestRetriggerPastTheClientBudgetIs429WithRetryAfter(t *testing.T) {
 	}
 
 	// Another address has its own budget.
-	if rec := do(h, http.MethodPost, "/api/events/1/retrigger", other, nil); rec.Code == http.StatusTooManyRequests {
+	if retriggerLimited(h, other) {
 		t.Errorf("another address was limited")
 	}
-
-	// GET routes are never limited, even for the limited address.
-	for i := 0; i < 3*clientBudget.burst; i++ {
-		for _, path := range []string{"/api/events", "/api/events/1", "/api/watches", "/api/notifications", "/healthz"} {
-			if rec := do(h, http.MethodGet, path, me, nil); rec.Code == http.StatusTooManyRequests {
-				t.Fatalf("GET %s was limited", path)
-			}
-		}
-	}
+	requireGETsUnlimited(t, h, me)
 
 	// Once Retry-After has passed, the address may mutate again.
 	clock.Advance(2 * time.Second)
-	if rec := do(h, http.MethodPost, "/api/events/1/retrigger", me, nil); rec.Code == http.StatusTooManyRequests {
+	if retriggerLimited(h, me) {
 		t.Errorf("still limited after Retry-After")
 	}
 }
 
+type route struct{ method, path string }
+
+// forEachRoute runs fn as a subtest per route, each on a fresh limiter.
+func forEachRoute(t *testing.T, routes []route, fn func(t *testing.T, h http.Handler, rt route)) {
+	t.Helper()
+	for _, rt := range routes {
+		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
+			l, _ := newTestLimiter(t)
+			fn(t, limitedApp(t, l), rt)
+		})
+	}
+}
+
 func TestEveryMutatingRouteIsLimited(t *testing.T) {
-	routes := []struct{ method, path string }{
+	routes := []route{
 		{http.MethodPost, "/api/events/1/retrigger"},
 		{http.MethodPatch, "/api/events/1/purchased"},
 		{http.MethodDelete, "/api/events/1"},
 		{http.MethodPost, "/api/watches"},
 		{http.MethodPatch, "/api/watches/some-hub"},
 	}
-	for _, rt := range routes {
-		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
-			l, _ := newTestLimiter(t)
-			h := limitedApp(t, l)
-			var last int
-			for i := 0; i <= clientBudget.burst; i++ {
-				last = do(h, rt.method, rt.path, "192.0.2.1:5000", nil).Code
-			}
-			if last != http.StatusTooManyRequests {
-				t.Errorf("request %d: status %d, want 429", clientBudget.burst+1, last)
-			}
-		})
-	}
+	forEachRoute(t, routes, func(t *testing.T, h http.Handler, rt route) {
+		var last int
+		for i := 0; i <= clientBudget.burst; i++ {
+			last = do(h, rt.method, rt.path, "192.0.2.1:5000", nil).Code
+		}
+		if last != http.StatusTooManyRequests {
+			t.Errorf("request %d: status %d, want 429", clientBudget.burst+1, last)
+		}
+	})
 }
 
 func TestRouteBudgetBitesAcrossAddressesOnOutboundRoutes(t *testing.T) {
@@ -148,23 +167,19 @@ func TestRouteBudgetBitesAcrossAddressesOnOutboundRoutes(t *testing.T) {
 }
 
 func TestRoutesWithoutOutboundWorkHaveNoSharedBudget(t *testing.T) {
-	routes := []struct{ method, path string }{
+	routes := []route{
 		{http.MethodDelete, "/api/events/1"},
 		{http.MethodPatch, "/api/watches/some-hub"},
 	}
-	for _, rt := range routes {
-		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
-			l, _ := newTestLimiter(t)
-			h := limitedApp(t, l)
-			// Many addresses, each within its own budget, never share one.
-			for i := 0; i < 2*routeBudget.burst; i++ {
-				addr := fmt.Sprintf("203.0.%d.%d:4000", i/250, i%250+1)
-				if rec := do(h, rt.method, rt.path, addr, nil); rec.Code == http.StatusTooManyRequests {
-					t.Fatalf("request %d from a fresh address was limited", i+1)
-				}
+	forEachRoute(t, routes, func(t *testing.T, h http.Handler, rt route) {
+		// Many addresses, each within its own budget, never share one.
+		for i := 0; i < 2*routeBudget.burst; i++ {
+			addr := fmt.Sprintf("203.0.%d.%d:4000", i/250, i%250+1)
+			if rec := do(h, rt.method, rt.path, addr, nil); rec.Code == http.StatusTooManyRequests {
+				t.Fatalf("request %d from a fresh address was limited", i+1)
 			}
-		})
-	}
+		}
+	})
 }
 
 func TestHostileClientsDoNotStarveAnOutboundRoute(t *testing.T) {

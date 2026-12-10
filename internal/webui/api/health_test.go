@@ -2,20 +2,13 @@ package api
 
 import (
 	"encoding/json"
-	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 )
 
 // TestHealthz tests the health check endpoint.
 func TestHealthz(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	app := &App{db: db, queue: &outbox.Queue{DB: db}}
-	server := httptest.NewServer(app.NewMux())
-	defer server.Close()
+	_, server := plainServer(t)
 
 	resp, err := http.Get(server.URL + "/healthz")
 	if err != nil {
