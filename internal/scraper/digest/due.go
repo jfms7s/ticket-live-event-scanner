@@ -45,10 +45,6 @@ const (
 	missed
 )
 
-func (s dueState) String() string {
-	return [...]string{"notDue", "due", "missed"}[s]
-}
-
 // digestDue says whether a digest is to be sent at now, given the latest
 // week in the digests table ("" when it is empty).
 //

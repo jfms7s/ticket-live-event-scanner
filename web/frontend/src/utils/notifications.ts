@@ -1,6 +1,6 @@
 import type { Notification } from '../types';
 
-export interface LatestNotification {
+interface LatestNotification {
   status: string;
   notif: Notification | null;
 }

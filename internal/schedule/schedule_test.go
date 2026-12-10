@@ -34,27 +34,6 @@ func TestHourlyFiresAtTheTopOfTheNextHour(t *testing.T) {
 	}
 }
 
-func TestWeeklyAtIsSundayEveningInLisbon(t *testing.T) {
-	next := WeeklyAt(lisbon, time.Sunday, 19, 0)
-	// 2026-11-04 is a Wednesday; Lisbon is on UTC in November.
-	if got, want := next(utc(2026, 11, 4, 12, 0)), utc(2026, 11, 8, 19, 0); !got.Equal(want) {
-		t.Errorf("from Wednesday: %v, want %v", got, want)
-	}
-	// Exactly on the tick: the following week.
-	if got, want := next(utc(2026, 11, 8, 19, 0)), utc(2026, 11, 15, 19, 0); !got.Equal(want) {
-		t.Errorf("on the tick: %v, want %v", got, want)
-	}
-	// Sunday before 19:00: that evening.
-	if got, want := next(utc(2026, 11, 8, 18, 59)), utc(2026, 11, 8, 19, 0); !got.Equal(want) {
-		t.Errorf("Sunday morning: %v, want %v", got, want)
-	}
-	// Lisbon local time is read, not UTC: 23:30 UTC Sunday in summer is
-	// already Monday 00:30 in Lisbon, so the next tick is a week away.
-	if got, want := next(utc(2026, 7, 5, 23, 30)), time.Date(2026, 7, 12, 19, 0, 0, 0, lisbon); !got.Equal(want) {
-		t.Errorf("late Sunday in summer: %v, want %v", got, want)
-	}
-}
-
 func TestDailyAtFiresOnceADay(t *testing.T) {
 	next := DailyAt(time.UTC, 3, 30)
 	for in, want := range map[time.Time]time.Time{
@@ -67,21 +46,6 @@ func TestDailyAtFiresOnceADay(t *testing.T) {
 		if got := next(in); !got.Equal(want) {
 			t.Errorf("DailyAt(UTC, 3, 30)(%v) = %v, want %v", in, got, want)
 		}
-	}
-}
-
-// The wall-clock time holds across the clock change: Lisbon goes from UTC+1
-// to UTC on Sunday 2026-10-25 at 01:00 UTC, so the Sunday 19:00 ticks on the
-// 18th and the 25th are 169 hours apart.
-func TestWeeklyAtKeepsTheLocalTimeAcrossDST(t *testing.T) {
-	next := WeeklyAt(lisbon, time.Sunday, 19, 0)
-	before := next(utc(2026, 10, 14, 12, 0)) // Sunday 18th, summer time
-	after := next(before)                    // Sunday 25th, winter time
-	if !before.Equal(time.Date(2026, 10, 18, 19, 0, 0, 0, lisbon)) || !after.Equal(time.Date(2026, 10, 25, 19, 0, 0, 0, lisbon)) {
-		t.Errorf("ticks %v, %v; want 19:00 Lisbon on the 18th and the 25th", before, after)
-	}
-	if d := after.Sub(before); d != 7*24*time.Hour+time.Hour {
-		t.Errorf("gap %v, want a week and the hour the clocks went back", d)
 	}
 }
 

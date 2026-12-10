@@ -1,6 +1,6 @@
 import type { Event } from '../types';
 
-export interface InviteBadge {
+interface InviteBadge {
   type: 'pending' | 'sent' | 'failed';
   label: string;
   error: string | null;

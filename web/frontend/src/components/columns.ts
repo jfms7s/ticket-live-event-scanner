@@ -1,6 +1,6 @@
 import type { SortKey } from '../types';
 
-export interface Column {
+interface Column {
   key: SortKey;
   label: string;
 }

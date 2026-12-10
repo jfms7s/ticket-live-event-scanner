@@ -56,13 +56,13 @@ func TestRequired(t *testing.T) {
 	}
 }
 
-func TestInt(t *testing.T) {
+func TestIntErr(t *testing.T) {
 	const key = "ENVCONFIG_I"
 	tests := []struct {
-		name      string
-		value     string
-		want      int
-		wantFatal bool
+		name    string
+		value   string
+		want    int
+		wantErr bool
 	}{
 		{"unset uses the default", "", 587, false},
 		{"valid", "465", 465, false},
@@ -75,29 +75,28 @@ func TestInt(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(key, tt.value)
-			var got int
-			msg := expectFatal(t, func() { got = Int(key, 587) })
-			if tt.wantFatal {
-				if msg == "" {
-					t.Fatalf("Int(%q) = %d, want a fatal error", tt.value, got)
+			got, err := IntErr(key, 587)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("IntErr(%q) = %d, want an error", tt.value, got)
 				}
 				return
 			}
-			if msg != "" {
-				t.Fatalf("unexpected fatal: %s", msg)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
 			if got != tt.want {
-				t.Fatalf("Int(%q) = %d, want %d", tt.value, got, tt.want)
+				t.Fatalf("IntErr(%q) = %d, want %d", tt.value, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestIntFatalNamesVariableAndValue(t *testing.T) {
+func TestIntErrNamesVariableAndValue(t *testing.T) {
 	t.Setenv("REQUEST_DELAY_MS", "1.5s")
-	msg := expectFatal(t, func() { Int("REQUEST_DELAY_MS", 1500) })
-	if msg != `environment variable REQUEST_DELAY_MS="1.5s" is not an integer` {
-		t.Errorf("fatal message = %q", msg)
+	_, err := IntErr("REQUEST_DELAY_MS", 1500)
+	if err == nil || err.Error() != `environment variable REQUEST_DELAY_MS="1.5s" is not an integer` {
+		t.Errorf("error = %v", err)
 	}
 }
 
@@ -127,7 +126,7 @@ func TestBool(t *testing.T) {
 	}
 }
 
-func TestList(t *testing.T) {
+func TestListErr(t *testing.T) {
 	const key = "ENVCONFIG_L"
 	tests := []struct {
 		name  string
@@ -141,15 +140,15 @@ func TestList(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(key, tc.value)
-			if got := List(key); !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("List(%q) = %v, want %v", tc.value, got, tc.want)
+			if got, err := ListErr(key); err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ListErr(%q) = %v, %v; want %v", tc.value, got, err, tc.want)
 			}
 		})
 	}
 	for _, v := range []string{"", " , ,"} {
 		t.Setenv(key, v)
-		if msg := expectFatal(t, func() { List(key) }); msg == "" {
-			t.Errorf("List(%q) did not stop the process", v)
+		if _, err := ListErr(key); err == nil {
+			t.Errorf("ListErr(%q) accepted no value", v)
 		}
 	}
 }

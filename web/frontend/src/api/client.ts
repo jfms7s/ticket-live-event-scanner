@@ -1,6 +1,6 @@
 import type { Event, EventStatusFilter, RunsSummary, Watch } from '../types';
 
-export class ApiError extends Error {}
+class ApiError extends Error {}
 
 export async function fetchEvents(status: EventStatusFilter, signal?: AbortSignal): Promise<Event[]> {
   let url = `/api/events`;

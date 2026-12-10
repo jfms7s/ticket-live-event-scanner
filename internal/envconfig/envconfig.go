@@ -45,7 +45,9 @@ func Unset(keys ...string) []string {
 	return missing
 }
 
-// IntErr is Int that returns the problem instead of stopping the process.
+// IntErr returns key parsed as a non-negative integer, or def when it is
+// unset or empty. A value that doesn't parse, or is negative, is an error
+// that names the variable and the value.
 func IntErr(key string, def int) (int, error) {
 	val := os.Getenv(key)
 	if val == "" {
@@ -59,18 +61,6 @@ func IntErr(key string, def int) (int, error) {
 		return def, fmt.Errorf("environment variable %s=%q must not be negative", key, val)
 	}
 	return i, nil
-}
-
-// Int returns key parsed as a non-negative integer, or def when it is
-// unset or empty. A value that doesn't parse, or is negative, stops the
-// process.
-func Int(key string, def int) int {
-	i, err := IntErr(key, def)
-	if err != nil {
-		fatalf("%v", err)
-		return def
-	}
-	return i
 }
 
 // Bool reports whether key is set to "true" or "1" (case-insensitive).
@@ -102,15 +92,4 @@ func ListErr(key string) ([]string, error) {
 		return nil, fmt.Errorf("environment variable %s must contain at least one value", key)
 	}
 	return result, nil
-}
-
-// List is ListErr for a required variable: it stops the process when key
-// is unset or holds no value.
-func List(key string) []string {
-	result, err := ListErr(key)
-	if err != nil {
-		fatalf("%v", err)
-		return nil
-	}
-	return result
 }
