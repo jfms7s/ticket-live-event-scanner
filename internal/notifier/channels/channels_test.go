@@ -15,6 +15,8 @@ import (
 
 var allVars = []string{
 	"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SMTP_HOST", "SMTP_USERNAME", "SMTP_PASSWORD", "EMAIL_FROM", "EMAIL_TO",
+	// Not required, but an ambient value would change what the tests see.
+	"SMTP_PORT", "SMTP_ALLOW_PLAINTEXT",
 }
 
 func clearAll(t *testing.T) {

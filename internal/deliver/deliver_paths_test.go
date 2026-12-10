@@ -92,7 +92,7 @@ func TestRunDeliversOnNudgeAndStopsOnCancel(t *testing.T) {
 	}
 }
 
-func TestRunLogsAPassThatFailsAndKeepsPolling(t *testing.T) {
+func TestRunLogsAPassThatFails(t *testing.T) {
 	f := newFixture(t)
 	buf := captureLog(t)
 	f.db.Close()
