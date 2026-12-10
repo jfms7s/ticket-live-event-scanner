@@ -20,6 +20,7 @@ import (
 	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/runs"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/store"
+	"github.com/jfms7s/ticket-live-event-scanner/internal/watch"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/webui/api"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/webui/config"
 )
@@ -29,6 +30,20 @@ const waitFor = 10 * time.Second
 // hermetic keeps a test off the network: any outbound HTTP the code under
 // test attempts goes to a closed local port and fails at once. Requests to
 // 127.0.0.1 bypass proxies, so the tests' own server is unaffected.
+// TestMain points the proxy variables at a closed port before any test
+// runs. net/http reads them once per process, so setting them here, ahead
+// of the first request, makes any request that is not to localhost fail
+// at once instead of reaching ticketline.pt, Telegram or SMTP.
+func TestMain(m *testing.M) {
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		os.Setenv(k, "http://127.0.0.1:1")
+	}
+	for _, k := range []string{"NO_PROXY", "no_proxy"} {
+		os.Unsetenv(k)
+	}
+	os.Exit(m.Run())
+}
+
 func hermetic(t *testing.T) {
 	t.Helper()
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
@@ -198,14 +213,17 @@ func TestRunFailures(t *testing.T) {
 func TestManualRun(t *testing.T) {
 	hermetic(t)
 	tests := []struct {
-		name      string
-		env       map[string]string
-		scrape    bool
-		digest    bool
-		sender    func(context.Context, string) (string, error)
-		wantError string
+		name       string
+		env        map[string]string
+		scrape     bool
+		digest     bool
+		sender     func(context.Context, string) (string, error)
+		disableHub bool
+		wantError  string
 	}{
-		{name: "scrape with no reachable hub", scrape: true, env: map[string]string{"TICKETLINE_HUB_PAGES": " "}, wantError: "Scrape failed"},
+		// The only hub is seeded and then disabled, so the scrape fails
+		// before any request is made.
+		{name: "scrape with every watch disabled", scrape: true, env: map[string]string{"TICKETLINE_HUB_PAGES": testHub}, disableHub: true, wantError: "Scrape failed: no enabled watch"},
 		{name: "bad scraper config", scrape: true, env: map[string]string{"REQUEST_DELAY_MS": "soon"}, wantError: "Scraper configuration"},
 		{name: "digest without sender", digest: true},
 		{name: "digest with sender", digest: true, sender: func(context.Context, string) (string, error) { return "id", nil }},
@@ -218,9 +236,29 @@ func TestManualRun(t *testing.T) {
 			ch := testChannels()
 			ch.Digest = tt.sender
 			o := options{scrapeOnce: tt.scrape, digestOnce: tt.digest}
-			err := manualRun(context.Background(), openDB(t), ch, o)
+			db := openDB(t)
+			if tt.disableHub {
+				disableWatch(t, db, testHub)
+			}
+			err := manualRun(context.Background(), db, ch, o)
 			checkError(t, err, tt.wantError)
 		})
+	}
+}
+
+// testHub is a hub slug for tests that must never be fetched.
+const testHub = "test-hub-1"
+
+// disableWatch adds slug as a watch and disables it.
+func disableWatch(t *testing.T, db *sql.DB, slug string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := watch.Add(ctx, db, slug, "", time.Now(), 10); err != nil {
+		t.Fatalf("add watch: %v", err)
+	}
+	off := false
+	if _, err := watch.Update(ctx, db, slug, &off, nil, 10); err != nil {
+		t.Fatalf("disable watch: %v", err)
 	}
 }
 
