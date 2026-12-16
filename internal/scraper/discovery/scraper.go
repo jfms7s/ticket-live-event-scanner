@@ -20,11 +20,8 @@ const baseURL = "https://www.ticketline.pt"
 const httpTimeout = 15 * time.Second
 
 // hubTimeout is the most one hub page and its sessions' detail pages may
-// take: a hub's first run fetches a detail page per session, each after the
-// request delay, and three minutes leaves room for about a hundred of them.
-// A hub gets less when the run (job.ScrapeTimeout, 15 minutes) has less left
-// per hub still to scrape (see hubBudget), so slow or hanging hubs at the
-// front cannot use up the run and the hubs after them still run.
+// take; a hub gets less when the run has less left per hub still to scrape
+// (see hubBudget), so slow hubs at the front cannot starve the ones after.
 const hubTimeout = 3 * time.Minute
 
 // hubBudgetFloor is the least time a hub is given, so one is never started

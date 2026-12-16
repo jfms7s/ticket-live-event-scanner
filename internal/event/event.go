@@ -1,16 +1,5 @@
-// Package event defines the shared message schemas published to and
-// shared by the scraper, the outbox and the notifiers.
-// Both Go services import this package so the wire format stays in sync
-// without hand-copied struct definitions:
-//   - scraper publishes events.discovered.
-//   - the Telegram channel (web-ui-api) consumes events.discovered and publishes
-//     notifications.sent / notifications.failed.
-//   - the email channel (web-ui-api) consumes events.purchased and publishes
-//     notifications.email.sent / notifications.email.failed.
-//   - web-ui-api's weekly digest job publishes scraper.digest; the Telegram channel sends it.
-//   - web-ui-api consumes events.discovered and every notifications.*
-//     subject, and publishes events.discovered (manual retrigger) and
-//     events.purchased.
+// Package event defines the notification message schemas shared by the
+// outbox poller and the notifiers.
 package event
 
 import "time"
@@ -21,9 +10,9 @@ const (
 	ReasonManualRetry = "manual-retry"
 )
 
-// Discovered is published to subject "events.discovered" by the scraper
-// (Reason=ReasonDiscovered) and re-published by web-ui-api on manual
-// retrigger (Reason=ReasonManualRetry).
+// Discovered is what the Telegram sender is given for a discovered session:
+// the scraper builds it when it finds one (Reason=ReasonDiscovered), and the
+// poller rebuilds it from the events row when it sends.
 type Discovered struct {
 	EventID   int64  `json:"event_id"`
 	Slug      string `json:"slug"`
@@ -39,21 +28,20 @@ type Discovered struct {
 	HubSlug string `json:"hub_slug,omitempty"`
 }
 
-// NotificationSent is published to subject "notifications.sent" by
-// the Telegram channel after Telegram confirms delivery (HTTP 2xx).
+// NotificationSent is the result of a Telegram send that Telegram confirmed
+// (HTTP 2xx). The outbox records results in the notifications table, so
+// nothing in the services uses this type now.
 type NotificationSent struct {
 	EventID           int64     `json:"event_id"`
 	TelegramMessageID string    `json:"telegram_message_id"`
 	SentAt            time.Time `json:"sent_at"`
-	// DeliverySeq is the EVENTS stream sequence of the events.discovered
-	// message this result is for; web-ui-api matches it to the row it made
-	// for that message. 0 (omitted) means unknown, and web-ui-api falls back
-	// to the event's latest pending row.
+	// DeliverySeq identifies which discovery message this result is for.
+	// 0 (omitted) means unknown.
 	DeliverySeq uint64 `json:"delivery_seq,omitempty"`
 }
 
-// NotificationFailed is published to subject "notifications.failed" by
-// the Telegram channel once redelivery attempts are exhausted.
+// NotificationFailed is the result of a Telegram send that gave up after
+// its retries. Like NotificationSent, nothing in the services uses it now.
 type NotificationFailed struct {
 	EventID  int64     `json:"event_id"`
 	Error    string    `json:"error"`
@@ -63,8 +51,8 @@ type NotificationFailed struct {
 	DeliverySeq uint64 `json:"delivery_seq,omitempty"`
 }
 
-// Purchased is published to subject "events.purchased" by web-ui-api when
-// an event is marked purchased via PATCH /api/events/{id}/purchased.
+// Purchased is what the email sender is given when an event is marked
+// purchased via PATCH /api/events/{id}/purchased.
 type Purchased struct {
 	EventID     int64     `json:"event_id"`
 	Slug        string    `json:"slug"`
@@ -77,17 +65,16 @@ type Purchased struct {
 	PurchasedAt time.Time `json:"purchased_at"`
 }
 
-// EmailSent is published to subject "notifications.email.sent" by
-// the email channel after the calendar-invite email is accepted by the SMTP
-// server.
+// EmailSent is the result of a calendar-invite email the SMTP server
+// accepted. Nothing in the services uses this type now.
 type EmailSent struct {
 	EventID   int64     `json:"event_id"`
 	MessageID string    `json:"message_id"`
 	SentAt    time.Time `json:"sent_at"`
 }
 
-// EmailFailed is published to subject "notifications.email.failed" by
-// the email channel once redelivery attempts are exhausted.
+// EmailFailed is the result of a calendar-invite email that gave up after
+// its retries. Nothing in the services uses this type now.
 type EmailFailed struct {
 	EventID  int64     `json:"event_id"`
 	Error    string    `json:"error"`
@@ -95,8 +82,8 @@ type EmailFailed struct {
 	Attempts int       `json:"attempts"`
 }
 
-// Digest is published to subject "scraper.digest" by the weekly digest job
-// once a week and sent by the Telegram channel as is.
+// Digest is the weekly digest message, sent by the Telegram channel as is.
+// Nothing in the services uses this type now.
 type Digest struct {
 	// Week is the ISO week it covers, e.g. "2026-W45"; it is also the
 	// message ID, so a second publish for the same week is dropped.

@@ -11,9 +11,8 @@ import (
 
 // errSkip marks a per-session data problem (an unparseable date, a missing
 // title, URL or slug). Such a session is skipped with a warning and does
-// not fail the run: one bad listing must not turn an hourly scrape into
-// three (the CronJob retries a failed run). Transport and structural
-// problems still fail the run.
+// not fail the run: one bad listing must not fail the whole hourly scrape.
+// Transport and structural problems still fail the run.
 var errSkip = errors.New("skipped")
 
 // skipTTL is how long a rejected session is left alone before it is fetched

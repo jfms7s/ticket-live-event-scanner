@@ -24,7 +24,6 @@ var ErrInvalidEventDate = errors.New("invalid event date")
 // If the date is empty, it is considered valid (optional field).
 func validateEventDate(dateStr string) error {
 	if dateStr == "" {
-		// Empty date is acceptable (optional field)
 		return nil
 	}
 	for _, layout := range eventDateLayouts {
@@ -46,7 +45,6 @@ func ParseEventDetail(body string, eventID int64) (*event.Discovered, error) {
 		EventID: eventID,
 	}
 
-	// Extract all itemprops from the first Event microdata item
 	itemprops := findFirstEventItemprops(doc)
 
 	evt.Title = itemprops["name"]
@@ -54,26 +52,22 @@ func ParseEventDetail(body string, eventID int64) (*event.Discovered, error) {
 	evt.ImageURL = itemprops["image"]
 	evt.EventDate = itemprops["startDate"]
 
-	// The session card matched above (schema.org/Event, "Sessões" list)
-	// doesn't carry an itemprop="image" at all — the only poster on a
-	// detail page is the plain, non-lazy-loaded <a class="thumb"> in the
-	// page's own header. Use it when microdata didn't give us one.
+	// The Event item (a session card in the "Sessões" list) doesn't carry
+	// an itemprop="image" at all — the only poster on a detail page is the
+	// plain, non-lazy-loaded <a class="thumb"> in the page's own header.
 	if evt.ImageURL == "" {
 		evt.ImageURL = findEventPosterURL(doc)
 	}
 
-	// Validate event date format
 	if err := validateEventDate(evt.EventDate); err != nil {
 		return nil, fmt.Errorf("event %d: %w: %w", eventID, ErrInvalidEventDate, err)
 	}
 
-	// Extract URL and slug
 	if urlStr, ok := itemprops["url"]; ok {
 		evt.URL = urlStr
 		evt.Slug, _ = parseEventURL(urlStr)
 	}
 
-	// Extract category
 	evt.Category = findCategory(doc)
 
 	return evt, nil
@@ -91,7 +85,6 @@ func findFirstEventItemprops(n *html.Node) map[string]string {
 		}
 
 		if node.Type == html.ElementNode {
-			// Check if this is an Event microdata item
 			for _, attr := range node.Attr {
 				if attr.Key == "itemtype" && strings.Contains(attr.Val, "schema.org/Event") {
 					foundEvent = true

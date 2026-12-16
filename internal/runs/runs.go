@@ -1,5 +1,5 @@
 // Package runs is the scraper's run log: one record per hub per run, kept
-// in the SCRAPER_RUNS KV bucket (streams.RunsBucketName). The scraper
+// in the scraper_runs table (see SQLStore). The scraper
 // writes the records at the end of every run, failed runs included;
 // web-ui-api reads them for GET /api/runs and /metrics.
 //

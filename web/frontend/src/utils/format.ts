@@ -1,10 +1,4 @@
-// The scraper stores a timezone-less "YYYY-MM-DDTHH:MM" (event start time,
-// as published on ticketline.pt with no UTC offset attached), and some DB
-// drivers round-trip that into RFC3339 with a trailing "Z" that does NOT
-// represent an actual UTC conversion — just re-serialization of the same
-// digits. Parsing that through `new Date(dateStr)` would silently shift the
-// displayed hour by the browser's UTC offset for no reason, so the date and
-// optional "HH:MM" time are pulled straight out of the string instead.
+// Parse the date string by hand, not with new Date(): it carries no real UTC offset.
 export function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return 'N/A';
 

@@ -1,6 +1,5 @@
-// Package schedule runs a job on a calendar schedule inside the process,
-// the way the scraper's Kubernetes CronJobs did: at the top of every hour,
-// or at a daily time in a time zone.
+// Package schedule runs a job on a calendar schedule inside the process:
+// at the top of every hour, or at a daily time in a time zone.
 package schedule
 
 import (

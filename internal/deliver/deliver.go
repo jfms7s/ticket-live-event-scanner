@@ -5,8 +5,7 @@
 //
 // A crash anywhere leaves the row pending and due, so the next start sends
 // it again: a notification is never lost, and one that was sent just before
-// the crash may be sent twice (the owner's choice, 2026-11-05: a missed
-// notification is worse than a rare duplicate).
+// the crash may be sent twice.
 package deliver
 
 import (

@@ -16,7 +16,6 @@ import (
 func (app *App) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 
-	// Validate status parameter
 	if status != "" && status != "active" && status != "finished" {
 		writeError(w, http.StatusBadRequest, "status must be 'active' or 'finished'")
 		return

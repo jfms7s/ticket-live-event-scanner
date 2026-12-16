@@ -6,7 +6,6 @@ import (
 	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 )
 
-// formatTelegramMessage formats the event into a human-readable Telegram message with HTML escaping
 func formatTelegramMessage(disc event.Discovered) string {
 	var buf strings.Builder
 
@@ -41,7 +40,6 @@ func formatTelegramMessage(disc event.Discovered) string {
 	return buf.String()
 }
 
-// htmlEscape escapes HTML special characters for Telegram's HTML parse_mode
 func htmlEscape(s string) string {
 	return strings.NewReplacer(
 		"&", "&amp;",

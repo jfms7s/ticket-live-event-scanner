@@ -51,13 +51,11 @@ func hasClass(n *html.Node, className string) bool {
 		return false
 	}
 
-	// Split both the element's classes and the search string
 	elementClasses := make(map[string]bool)
 	for _, c := range strings.Fields(classAttr) {
 		elementClasses[c] = true
 	}
 
-	// Check that all required classes are present
 	for _, c := range strings.Fields(className) {
 		if !elementClasses[c] {
 			return false

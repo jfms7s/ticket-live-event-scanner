@@ -89,8 +89,7 @@ spec:
         # in this namespace and kube-system can reach this one (networkpolicy.yaml).
         - name: TRUSTED_PROXY_CIDRS
           value: "10.42.0.0/16"
-        # The scraper and the weekly digest run in this process (formerly the
-        # scraper CronJobs): a scrape at start-up and then every hour, the digest
+        # The scraper and the weekly digest run in this process: a scrape at start-up and then every hour, the digest
         # on Sunday 19:00 Lisbon. SCRAPER_ENABLED=false turns both off. Run one by
         # hand: kubectl exec deploy/web-ui-api -- /app/web-ui-api --scrape-once
         # The weekly digest is off; remove this (or set "true") to post it again.
@@ -104,8 +103,7 @@ spec:
           value: "ticket-live-event-scanner/0.1 (personal project; contact: jfms7s@gmail.com)"
         - name: REQUEST_DELAY_MS
           value: "1500"
-        # The delivery channels (formerly the telegram-notifier and email-notifier
-        # pods). A channel whose variables are not all set is disabled, not fatal
+        # The delivery channels (Telegram and email). A channel whose variables are not all set is disabled, not fatal
         # (see ticket_scanner_notifier_enabled on /metrics); the Secrets are optional.
         - name: TELEGRAM_BOT_TOKEN
           valueFrom:

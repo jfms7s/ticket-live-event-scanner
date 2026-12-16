@@ -14,14 +14,12 @@ import (
 // fetchAndPublishEvent fetches an event's detail page, parses it, and
 // queues the resulting notification (storing the event with it).
 func (s *Scraper) fetchAndPublishEvent(ctx context.Context, basicEvent event.Discovered, hubSlug string) error {
-	// Construct full absolute URL for detail page
 	detailURL := fmt.Sprintf("%s/evento/%s", s.baseURL, basicEvent.Slug)
 	body, err := s.fetcher.Fetch(ctx, detailURL, s.baseURL)
 	if err != nil {
 		return err
 	}
 
-	// Parse detail page
 	detailEvent, err := parse.ParseEventDetail(body, basicEvent.EventID)
 	if err != nil {
 		if errors.Is(err, parse.ErrInvalidEventDate) {
@@ -61,24 +59,20 @@ func (s *Scraper) fetchAndPublishEvent(ctx context.Context, basicEvent event.Dis
 // completeDetail fills what the detail page left out from the card that
 // pointed to it and from where it was fetched.
 func (s *Scraper) completeDetail(detailEvent *event.Discovered, basicEvent event.Discovered, detailURL, hubSlug string) {
-	// Ensure URL is absolute (override any relative URL from parsing)
 	if detailEvent.URL == "" {
 		detailEvent.URL = detailURL
 	} else if !strings.HasPrefix(detailEvent.URL, "http") {
-		// If URL is relative, make it absolute
 		detailEvent.URL = s.baseURL + detailEvent.URL
 	}
 
-	// Detail pages don't self-link via itemprop="url", so parse.ParseEventDetail
-	// can't derive a slug from the page body — fall back to the slug we
-	// already know from the hub/search card that pointed us here.
+	// Detail pages don't self-link via itemprop="url", so the slug comes from
+	// the card that pointed here.
 	if detailEvent.Slug == "" {
 		detailEvent.Slug = basicEvent.Slug
 	}
 
-	// Belt-and-braces: if some detail page variant lacks both the
-	// microdata image and the header thumb anchor parse.ParseEventDetail looks
-	// for, fall back to the poster already seen on the hub/search card.
+	// Some detail page variants lack the images parse.ParseEventDetail looks
+	// for; fall back to the poster seen on the hub card.
 	if detailEvent.ImageURL == "" {
 		detailEvent.ImageURL = basicEvent.ImageURL
 	}

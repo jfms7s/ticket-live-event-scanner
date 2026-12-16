@@ -166,7 +166,6 @@ func serve(ctx context.Context, cancel context.CancelFunc, db *sql.DB, ch channe
 		poller.Run(ctx)
 	}()
 
-	// The scraper and the weekly digest, formerly two CronJobs.
 	queue := &outbox.Queue{DB: db, Nudge: poller.Nudge}
 	schedulersDone := startSchedulers(ctx, db, queue, ch.Digest, runs.NewReader(runLog))
 	// The daily database backup, when BACKUP_DIR is set.
@@ -318,9 +317,8 @@ func startSchedulers(ctx context.Context, db *sql.DB, queue *outbox.Queue, sendD
 	}
 	deps := job.Deps{Config: scfg, DB: db, Queue: queue, SendDigest: sendDigest}
 
-	// Scrape at start-up, as a CronJob would at its next hour at the latest,
-	// unless a run finished a moment ago: a pod stuck restarting must not
-	// hit ticketline.pt on every start.
+	// Scrape at start-up unless a run finished a moment ago: a pod stuck
+	// restarting must not hit ticketline.pt on every start.
 	atStart := !ranRecently(ctx, reader, startupGap)
 	jobs := []struct {
 		job     schedule.Job

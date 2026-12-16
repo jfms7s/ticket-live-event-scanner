@@ -1,7 +1,6 @@
 # Multi-stage build for web-ui-api
 
-# Stage 1: Build the dashboard. The output is architecture-independent, so
-# build natively instead of under QEMU for arm64.
+# Stage 1: Build the dashboard.
 FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend
 
 WORKDIR /app
@@ -18,20 +17,14 @@ FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS builder
 
 WORKDIR /build
 
-# Copy go.mod and go.sum
 COPY go.mod go.sum ./
 
-# Download dependencies
 RUN go mod download
 
-# Copy the entire project
 COPY . .
 COPY --from=frontend /app/dist web/frontend/dist
 
-# TARGETOS/TARGETARCH are populated automatically by buildx per platform in
-# the build matrix (see .github/workflows/build-push.yml's `platforms:`) --
-# building on $BUILDPLATFORM and cross-compiling to $TARGETARCH is what
-# makes multi-platform builds fast (no QEMU-emulated compile step).
+# buildx sets TARGETOS/TARGETARCH per platform; cross-compile on $BUILDPLATFORM.
 ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags="-w -s" -o web-ui-api ./cmd/web-ui-api
@@ -49,18 +42,14 @@ WORKDIR /app
 # which copies this directory's ownership, is writable.
 RUN mkdir /data && chown 1000:1000 /data
 
-# Copy the binary from the builder
 COPY --from=builder /build/web-ui-api .
 
 # Run as non-root user (defense-in-depth; k8s securityContext also enforces this)
 USER 1000:1000
 
-# Expose the default port
 EXPOSE 8080
 
-# Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD wget --quiet --tries=1 --spider http://localhost:8080/healthz || exit 1
 
-# Run the service
 CMD ["./web-ui-api"]

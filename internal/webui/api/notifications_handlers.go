@@ -11,7 +11,6 @@ import (
 func (app *App) handleListNotifications(w http.ResponseWriter, r *http.Request) {
 	status := r.URL.Query().Get("status")
 
-	// Validate status parameter
 	if status != "" && status != "pending" && status != "sent" && status != "failed" {
 		writeError(w, http.StatusBadRequest, "status must be 'pending', 'sent', or 'failed'")
 		return

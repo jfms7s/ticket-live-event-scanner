@@ -117,8 +117,8 @@ func scanEvent(s rowScanner, now time.Time) (EventResponse, error) {
 // that ID exists. Setting a flag that is already set changes nothing, so a
 // double submit doesn't queue a second invite. Marking an unpurchased
 // event purchased also sets its invite to pending (clearing any earlier
-// error) and queues the invite email in the same transaction. Unmarking leaves the invite state alone: an invite already sent
-// stays sent.
+// error) and queues the invite email in the same transaction. Unmarking leaves the invite state alone: an invite already
+// sent stays sent.
 func SetEventPurchased(ctx context.Context, db *sql.DB, id int64, purchased bool) (changed bool, err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

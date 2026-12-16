@@ -11,7 +11,6 @@ var dateLayouts = []string{"2006-01-02", "2006-01-02T15:04", time.RFC3339}
 // computeStatus computes whether an event is "active" or "finished" based on its event_date.
 func computeStatus(eventDate *string, now time.Time) string {
 	if eventDate == nil || *eventDate == "" {
-		// If no event_date, assume it's active
 		return "active"
 	}
 
@@ -29,7 +28,6 @@ func computeStatus(eventDate *string, now time.Time) string {
 		return "active"
 	}
 
-	// Check if event_date >= now's date
 	if eventTime.After(now) || eventTime.Format("2006-01-02") == now.Format("2006-01-02") {
 		return "active"
 	}

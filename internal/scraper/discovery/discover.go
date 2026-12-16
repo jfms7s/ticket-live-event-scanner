@@ -13,9 +13,8 @@ import (
 	"github.com/jfms7s/ticket-live-event-scanner/internal/scraper/parse"
 )
 
-// Discover fetches every tracked hub page (design §6.1 — no site-wide
-// /agenda or /pesquisa crawling) and publishes any new sessions found on
-// them.
+// Discover fetches every tracked hub page and publishes any new sessions
+// found on them. It never crawls site-wide listings.
 func (s *Scraper) Discover(ctx context.Context) error {
 	var errorCount int
 	today := s.now().In(lisbon).Format(dateLayout)
@@ -27,7 +26,6 @@ func (s *Scraper) Discover(ctx context.Context) error {
 		default:
 		}
 
-		// Extract event ID from hub page slug
 		hubID := parse.ExtractIDFromSlug(hubSlug)
 		if hubID == 0 {
 			// A misconfigured entry: it can never be scraped, so say so
@@ -39,7 +37,6 @@ func (s *Scraper) Discover(ctx context.Context) error {
 			continue
 		}
 
-		// Rate limit
 		time.Sleep(time.Duration(s.cfg.RequestDelayMS) * time.Millisecond)
 
 		hub := HubStats{Slug: hubSlug, ID: hubID}
@@ -92,10 +89,9 @@ func hubBudget(remaining time.Duration, hasDeadline bool, hubsLeft int, limit, f
 	return min(max(share, floor), limit)
 }
 
-// fetchHubPage fetches a venue/series hub page (the project design doc,
-// kept outside this repo, §4/§6.1: the two example URLs are hub pages, not
-// single events) and discovers new session links on it with
-// parse.ParseHubSessions, which ignores the similar-events widget.
+// fetchHubPage fetches a venue/series hub page and discovers new session
+// links on it with parse.ParseHubSessions, which ignores the similar-events
+// widget.
 //
 // It fills hub's session counts; today is the current date in
 // Europe/Lisbon (YYYY-MM-DD).

@@ -33,7 +33,6 @@ func findEventCards(n *html.Node, events *[]event.Discovered) {
 		return
 	}
 	if n.Type == html.ElementNode && n.Data == "li" {
-		// Check if this is an event card
 		if isEventCard(n) {
 			evt := extractEventFromCard(n)
 			if evt != nil && evt.EventID != 0 {
@@ -65,10 +64,8 @@ func isEventCard(n *html.Node) bool {
 func extractEventFromCard(n *html.Node) *event.Discovered {
 	evt := &event.Discovered{}
 
-	// Extract all itemprop fields
 	itemprops := extractItemprops(n)
 
-	// Extract URL and event ID from the href
 	if urlStr, ok := itemprops["url"]; ok {
 		evt.URL = urlStr
 		evt.Slug, evt.EventID = parseEventURL(urlStr)
@@ -79,7 +76,6 @@ func extractEventFromCard(n *html.Node) *event.Discovered {
 	evt.ImageURL = itemprops["image"]
 	evt.EventDate = itemprops["startDate"]
 
-	// Extract category from .metadata.categories
 	evt.Category = extractCategory(n)
 
 	return evt

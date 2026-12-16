@@ -23,17 +23,14 @@ func validateURL(urlStr, baseURL string) error {
 		return fmt.Errorf("invalid base URL: %w", err)
 	}
 
-	// Check scheme matches, so an https base never fetches over plain http
 	if u.Scheme != base.Scheme {
 		return fmt.Errorf("URL scheme mismatch: %s vs %s", u.Scheme, base.Scheme)
 	}
 
-	// Check domain matches
 	if u.Host != base.Host {
 		return fmt.Errorf("URL host mismatch: %s vs %s", u.Host, base.Host)
 	}
 
-	// Check path is in allowed list
 	path := u.Path
 	allowed := false
 	for _, prefix := range allowedPathPrefixes {

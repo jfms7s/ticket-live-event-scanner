@@ -17,19 +17,12 @@ type budget struct {
 	perMinute int
 }
 
-// The budgets for the mutating routes. A person clicking in the dashboard
-// sends one request per click (retry, Bought, delete, add or toggle a
-// watch) and nothing mutates on a timer, so these leave room for a burst of
-// clicks while keeping one client from sending a stream of Telegram
-// messages, invite emails or scrape load.
+// The budgets for the mutating routes.
 var (
 	// clientBudget is per client address, shared by all mutating routes.
 	clientBudget = budget{burst: 30, perMinute: 30}
 	// routeBudget is per route, shared by every client, and only on the
-	// routes that make the server send or fetch something. It caps what a
-	// flood from many addresses can make the notifier send or the scraper
-	// fetch. It is ten times one client's so that starving it takes many
-	// addresses, not two.
+	// routes that make the server send or fetch something.
 	routeBudget = budget{burst: 300, perMinute: 300}
 )
 

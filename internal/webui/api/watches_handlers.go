@@ -28,10 +28,7 @@ const (
 	maxEnabledWatches = 20
 )
 
-// errTooManyWatches is the cap's refusal. It is a 409 (the watch list's state
-// is in the way, as for a duplicate) rather than a 429, which is the rate
-// limiter's "try again later": waiting does not lift the cap, disabling a
-// watch does.
+// errTooManyWatches is the cap's refusal, answered with 409 (not 429).
 var errTooManyWatches = fmt.Sprintf("at most %d hub pages can be watched at once: disable one first", maxEnabledWatches)
 
 // watchResponse is a watch with its ticketline hub ID, which the dashboard

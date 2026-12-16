@@ -23,8 +23,7 @@ const maxPhotoCaptionLen = 1024
 
 // SendTelegramMessage sends a message to Telegram and returns the message_id on success.
 func SendTelegramMessage(ctx context.Context, botToken, chatID string, disc event.Discovered) (string, error) {
-	// Use a client with timeout to prevent blocking indefinitely
-	// Set to 20s so a stuck request does not hold the poller
+	// A stuck request must not hold the poller.
 	client := &http.Client{Timeout: 20 * time.Second}
 	apiBaseURL := fmt.Sprintf("https://api.telegram.org/bot%s", botToken)
 	return sendTelegramMessage(ctx, client, apiBaseURL, chatID, disc)
@@ -36,8 +35,6 @@ func SendTelegramMessage(ctx context.Context, botToken, chatID string, disc even
 // as a photo with the event details as its caption (so the poster shows
 // inline in the chat); otherwise it falls back to a plain text message.
 func sendTelegramMessage(ctx context.Context, client *http.Client, apiBaseURL, chatID string, disc event.Discovered) (string, error) {
-	// Format message with escaped user-controlled text
-	// Using HTML parse mode and escaping HTML special characters
 	messageText := formatTelegramMessage(disc)
 
 	method := "sendMessage"
@@ -62,7 +59,7 @@ func sendTelegramMessage(ctx context.Context, client *http.Client, apiBaseURL, c
 
 // SendText sends text (Telegram HTML, already escaped by the caller) as a
 // plain message with link previews off, and returns its message_id. It is
-// for the weekly digest, which the scraper formats.
+// for the weekly digest.
 func SendText(ctx context.Context, botToken, chatID, text string) (string, error) {
 	client := &http.Client{Timeout: 20 * time.Second}
 	apiBaseURL := fmt.Sprintf("https://api.telegram.org/bot%s", botToken)

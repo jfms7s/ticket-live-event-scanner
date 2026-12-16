@@ -1,7 +1,6 @@
 // Package store holds the SQLite database opener and the schema
 // shared by every service that talks to the database (web-ui-api writes
-// it, scraper reads known event IDs from it), per
-// the project design doc (kept outside this repo), §7.
+// it, scraper reads known event IDs from it).
 package store
 
 import (
@@ -108,8 +107,9 @@ var addedEventColumns = []string{
 // addedNotificationColumns are notifications columns added after the
 // table already existed in production; same rules as addedEventColumns.
 var addedNotificationColumns = []string{
-	// delivery_seq is the EVENTS stream sequence of the events.discovered
-	// message a row was made for (NULL on rows from before it existed).
+	// delivery_seq numbered the discovery message a row was made for, back
+	// when notifications arrived over a message stream. Nothing writes it
+	// now; rows made since the outbox are NULL.
 	"delivery_seq INTEGER",
 	// The outbox (see package outbox): a notification is a queued delivery.
 	"channel TEXT NOT NULL DEFAULT 'telegram'",

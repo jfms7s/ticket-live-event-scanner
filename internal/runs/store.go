@@ -245,7 +245,7 @@ func (s *HubStatus) noteFirstSuccess(rec Record) {
 }
 
 // emptyRunCounter counts the run of empty successes at the head of a hub's
-// history. A CronJob retry is a second run in the same scheduled hour; it
+// history. A retry is a second run in the same scheduled hour; it
 // counts at most one empty run per hour so retries don't hasten the alert.
 type emptyRunCounter struct {
 	counting bool // still in the run of empty successes

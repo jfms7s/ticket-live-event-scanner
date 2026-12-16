@@ -150,7 +150,7 @@ func (q *Queue) EnqueueRetry(ctx context.Context, eventID int64) error {
 
 // EnqueueInvite queues a calendar-invite email for eventID on tx, the
 // transaction that marks the event purchased. Ticking, unticking and ticking
-// again queues a second invite, as it always has.
+// again queues a second invite.
 func EnqueueInvite(ctx context.Context, tx Execer, eventID int64, now time.Time) error {
 	key := "purchased-" + strconv.FormatInt(now.UnixNano(), 10)
 	_, err := enqueue(ctx, tx, eventID, ChannelEmail, key, "purchase", Format(now))
