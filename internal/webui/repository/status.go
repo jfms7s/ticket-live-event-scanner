@@ -4,9 +4,8 @@ import "time"
 
 // dateLayouts are tried in order when parsing a stored event_date. The
 // column is TEXT, written as plain "2006-01-02" or "2006-01-02T15:04" (the
-// scraper includes a time when ticketline.pt gives one). RFC 3339 is kept for
-// values written by an earlier driver that returned DATE columns re-formatted.
-var dateLayouts = []string{"2006-01-02", "2006-01-02T15:04", time.RFC3339}
+// scraper includes a time when ticketline.pt gives one).
+var dateLayouts = []string{"2006-01-02", "2006-01-02T15:04"}
 
 // computeStatus computes whether an event is "active" or "finished" based on its event_date.
 func computeStatus(eventDate *string, now time.Time) string {
