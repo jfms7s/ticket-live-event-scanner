@@ -1,7 +1,7 @@
 # Multi-stage build for web-ui-api
 
 # Stage 1: Build the dashboard.
-FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend
+FROM --platform=$BUILDPLATFORM node:26-alpine AS frontend
 
 WORKDIR /app
 
