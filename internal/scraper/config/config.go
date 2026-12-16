@@ -29,7 +29,7 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	return Config{
-		UserAgent:      envconfig.String("USER_AGENT", "ticket-live-event-scanner/0.1 (personal project; contact: jfms7s@gmail.com)"),
+		UserAgent:      envconfig.String("USER_AGENT", "ticket-live-event-scanner/0.1 (personal project)"),
 		RequestDelayMS: delay,
 		HubPages:       hubPagesFromEnv("TICKETLINE_HUB_PAGES", defaultHubPages),
 	}, nil

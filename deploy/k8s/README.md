@@ -74,7 +74,7 @@ kubectl apply -f namespace.yaml \
 
 ## Secrets
 
-Two Secrets configure the notification channels (each is optional: a channel without its Secret is disabled). The database is a SQLite file on the `web-ui-api-data` volume and needs none. On a fresh install set `DATABASE_ALLOW_EMPTY=true` for the first start; an empty database is otherwise refused, since it is also what a wrong or unmounted volume looks like and every session would be announced again.
+Two Secrets configure the notification channels (each is optional: a channel without its Secret is disabled), and a third sets the scraper's User-Agent. The database is a SQLite file on the `web-ui-api-data` volume and needs none. On a fresh install set `DATABASE_ALLOW_EMPTY=true` for the first start; an empty database is otherwise refused, since it is also what a wrong or unmounted volume looks like and every session would be announced again.
 
 ### telegram-bot-token
 Telegram Bot API credentials. Create with:
@@ -97,6 +97,14 @@ kubectl create secret generic smtp-credentials \
   --from-literal=password='CHANGEME-SMTP-PASSWORD' \
   --from-literal=from='notifier@example.com' \
   --from-literal=to='you@example.com' \
+  -n ticket-scanner
+```
+
+### scraper-contact
+The User-Agent the scraper sends to Ticketline, so the site has a contact address. Optional: without it the scraper sends `ticket-live-event-scanner/0.1 (personal project)`. Create with:
+```bash
+kubectl create secret generic scraper-contact \
+  --from-literal=user_agent='ticket-live-event-scanner/0.1 (personal project; contact: you@example.com)' \
   -n ticket-scanner
 ```
 

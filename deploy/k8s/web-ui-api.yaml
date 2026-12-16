@@ -99,8 +99,14 @@ spec:
         # managed on the dashboard's Watches page.
         - name: TICKETLINE_HUB_PAGES
           value: "auchan-live-academia-maia-98164,auchan-live-academia-aveiro-98167"
+        # A User-Agent with a contact address, kept out of git; without the Secret the
+        # built-in "ticket-live-event-scanner/0.1 (personal project)" is sent.
         - name: USER_AGENT
-          value: "ticket-live-event-scanner/0.1 (personal project; contact: jfms7s@gmail.com)"
+          valueFrom:
+            secretKeyRef:
+              name: scraper-contact
+              key: user_agent
+              optional: true
         - name: REQUEST_DELAY_MS
           value: "1500"
         # The delivery channels (Telegram and email). A channel whose variables are not all set is disabled, not fatal
