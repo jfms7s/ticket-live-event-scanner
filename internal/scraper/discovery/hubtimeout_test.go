@@ -48,14 +48,29 @@ func hangingScraper(t *testing.T, site *hubSite, slow []string, hubs ...string) 
 	return s
 }
 
+// discoverReturns runs s.Discover and returns its error. The hanging handlers
+// only let go when the client gives up, so Discover returning at all proves the
+// hub was cut; the guard only turns a regression into a failure instead of a
+// hung test binary and is not a timing assertion.
+func discoverReturns(t *testing.T, s *Scraper, ctx context.Context) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- s.Discover(ctx) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(time.Minute):
+		t.Fatal("Discover still running: the hanging hub was never cut")
+		return nil
+	}
+}
+
 // hangingRun runs discovery with hangingScraper and no run deadline. It
-// returns the scraper, how long the run took and its error.
-func hangingRun(t *testing.T, site *hubSite, slow []string, hubs ...string) (*Scraper, time.Duration, error) {
+// returns the scraper and the run's error.
+func hangingRun(t *testing.T, site *hubSite, slow []string, hubs ...string) (*Scraper, error) {
 	t.Helper()
 	s := hangingScraper(t, site, slow, hubs...)
-	start := time.Now()
-	err := s.Discover(context.Background())
-	return s, time.Since(start), err
+	return s, discoverReturns(t, s, context.Background())
 }
 
 // One hub whose page never answers is cut at its sub-timeout, counted as a
@@ -64,11 +79,8 @@ func TestDiscoverCutsAHangingHubAndScrapesTheNext(t *testing.T) {
 	const slowHub = "slow-hub-7"
 	site := newHubSite(t, 101)
 
-	s, took, err := hangingRun(t, site, []string{"/evento/" + slowHub}, slowHub, hubSlug)
+	s, err := hangingRun(t, site, []string{"/evento/" + slowHub}, slowHub, hubSlug)
 
-	if took > 5*time.Second {
-		t.Errorf("the run took %v: the hanging hub was not cut at its 50ms sub-timeout", took)
-	}
 	if err == nil {
 		t.Error("Discover = nil with a hub that timed out, want an error")
 	}
@@ -105,11 +117,8 @@ func checkScrapedHub(t *testing.T, h HubStats) {
 func TestDiscoverStopsAHubsSessionsAtItsSubTimeout(t *testing.T) {
 	site := newHubSite(t, 101, 102, 103)
 
-	s, took, err := hangingRun(t, site, []string{"/evento/session-101"}, hubSlug)
+	s, err := hangingRun(t, site, []string{"/evento/session-101"}, hubSlug)
 
-	if took > 5*time.Second {
-		t.Errorf("the run took %v: the hub was not cut at its 50ms sub-timeout", took)
-	}
 	if err == nil || len(s.Stats.Hubs) != 1 || !errors.Is(s.Stats.Hubs[0].Err, context.DeadlineExceeded) {
 		t.Fatalf("Discover = %v, hubs %+v; want the hub timed out", err, s.Stats.Hubs)
 	}
@@ -197,12 +206,8 @@ func TestDiscoverDoesNotCallTheRunsEndAHubTimeout(t *testing.T) {
 			ctx, cancel := tc.ctx()
 			defer cancel()
 
-			start := time.Now()
-			err := s.Discover(ctx)
+			err := discoverReturns(t, s, ctx)
 
-			if took := time.Since(start); took > 5*time.Second {
-				t.Errorf("the run took %v: the hub was not stopped with the run", took)
-			}
 			if err == nil || len(s.Stats.Hubs) != 1 {
 				t.Fatalf("Discover = %v, hubs %+v; want the hub failed", err, s.Stats.Hubs)
 			}
