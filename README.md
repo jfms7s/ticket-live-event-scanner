@@ -25,6 +25,7 @@ A run is **complete** when every watched hub page was scraped without error and 
 - **No longer listed:** `⚠️ No longer listed: Title (was 8 Nov 2026)`, "It may be cancelled or moved." (plus "You have a ticket." when purchased) and link.
   - The session must be missing from every complete run for at least 24 hours and at least 3 such runs, and be dated tomorrow or later. So a cancellation is announced a day after it disappears at the earliest, and never for a session that is today or tomorrow when it disappears.
   - An incomplete run doesn't count. Listing the session again, on any run, starts the wait from zero, also after it was announced.
+  - A session counts only once its date has been compared with a card, so one that disappeared before the upgrade is never announced.
   - Only sessions whose own hub page is watched are counted: pausing a watch announces nothing. A row stored before hubs were recorded learns its hub the next time a page lists it.
   - With more than 5 sessions missing from one hub when one would be announced, it is taken as a site change: all of them are recorded as gone without an alert, an `ERROR` is logged, and they stay quiet unless they are listed again.
 - **Queued alerts:** an alert that is no longer true (the session is listed again, or a newer date move replaces it) or whose event was removed on the dashboard is deleted unsent, so it shows nowhere as failed. A replacing date alert starts from the last date people were told; a date moved back before then says nothing.

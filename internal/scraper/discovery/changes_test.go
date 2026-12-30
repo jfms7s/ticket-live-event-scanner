@@ -287,6 +287,7 @@ func TestMoreThanFiveRemovalsOnAHubSendNone(t *testing.T) {
 		site, db := newHubSite(t, 101, 102, 103, 104, 105, 106, 107), migratedDB(t)
 		site.more[otherHub] = []int64{201, 202}
 		mustScrape(t, site, db, hubSlug, otherHub)
+		mustScrape(t, site, db, hubSlug, otherHub)
 		site.list([]int64{107, 106}[:left]...)
 		site.more[otherHub] = []int64{202}
 		wait(t, site, db, hubSlug, otherHub)

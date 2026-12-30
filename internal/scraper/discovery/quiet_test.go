@@ -143,6 +143,22 @@ func TestFirstComparisonIsSavedWithoutAnAlert(t *testing.T) {
 	}
 }
 
+// An old row nobody has compared yet may have left its page long ago.
+func TestSessionGoneBeforeTheUpgradeIsNeverAnnounced(t *testing.T) {
+	site, db := seeded(t, 101, 102)
+	exec(t, db, `UPDATE events SET date_compared = 0`) // as the migration leaves it
+	site.list(102)
+	wait(t, site, db)
+	wait(t, site, db)
+	requireState(t, db, 0, 101)
+
+	site.list(101, 102)
+	later(t, site, db, time.Hour)
+	site.list(102)
+	wait(t, site, db)
+	requireState(t, db, 1, 101, "removed_from_hub 2030-01-01 ")
+}
+
 // Point 8: a card without a readable id may be any session.
 func TestCardWithoutAnIDStopsRemovals(t *testing.T) {
 	site, db := seeded(t, 101, 102)

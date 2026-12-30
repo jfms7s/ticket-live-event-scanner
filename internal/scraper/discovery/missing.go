@@ -38,7 +38,9 @@ func (s *Scraper) applyMissing(ctx context.Context, today string) error {
 // countMissing adds this run to every upcoming session of a watched hub that
 // no page listed, and returns all missing sessions, counted now or earlier, by
 // their hub. A session whose hub is unknown or not watched (paused, removed)
-// is not counted: its page was never looked at.
+// is not counted: its page was never looked at. Nor is one whose date was
+// never compared with a card: it may have left long before the first run that
+// looks for changes.
 func (s *Scraper) countMissing(ctx context.Context, today string) (map[int64][]int64, error) {
 	watched := map[int64]bool{}
 	for _, hub := range s.cfg.HubPages {
@@ -49,7 +51,7 @@ func (s *Scraper) countMissing(ctx context.Context, today string) (map[int64][]i
 	for _, id := range slices.Sorted(maps.Keys(s.tracked)) {
 		e := s.tracked[id]
 		hubID := parse.ExtractIDFromSlug(e.hubSlug)
-		if len(s.view.seen[id]) > 0 || e.removed || !watched[hubID] {
+		if len(s.view.seen[id]) > 0 || e.removed || !e.compared || !watched[hubID] {
 			continue
 		}
 		// dayOf is "" for a missing or unreadable date, which sorts before
