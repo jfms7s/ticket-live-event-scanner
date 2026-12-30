@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/scraper/config"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/webui/repository"
@@ -17,6 +18,7 @@ func scrape(t *testing.T, site *hubSite, db *sql.DB, hubs ...string) error {
 	t.Helper()
 	cfg := config.Config{UserAgent: "test", HubPages: hubs}
 	s := newScraper(cfg, site.srv.URL, db, newQueue(db))
+	s.now = func() time.Time { return site.now }
 	if err := s.LoadKnownIDs(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +36,11 @@ func mustScrape(t *testing.T, site *hubSite, db *sql.DB, hubs ...string) {
 }
 
 // seeded is a database that knows the given sessions of site's first hub,
-// each dated 2030-01-01.
+// each dated 2030-01-01 and compared with its card once.
 func seeded(t *testing.T, ids ...int64) (*hubSite, *sql.DB) {
 	t.Helper()
 	site, db := newHubSite(t, ids...), migratedDB(t)
+	mustScrape(t, site, db)
 	mustScrape(t, site, db)
 	return site, db
 }
@@ -68,6 +71,12 @@ func changes(t *testing.T, db *sql.DB, id int64) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// delivered marks every queued alert as sent.
+func delivered(t *testing.T, db *sql.DB) {
+	t.Helper()
+	exec(t, db, `UPDATE notifications SET status = 'sent'`)
 }
 
 // alerts counts the change notifications queued.
@@ -127,6 +136,7 @@ func TestMoveAndMoveBackAndAgainAlertsEachTime(t *testing.T) {
 	for _, d := range []string{"2030-01-15", "2030-01-01", "2030-01-15"} {
 		site.cardDates[101] = d
 		mustScrape(t, site, db)
+		delivered(t, db)
 	}
 	if n := alerts(t, db); n != 3 {
 		t.Errorf("%d alerts, want 3", n)
@@ -175,45 +185,43 @@ func TestHiddenEventNeverAlerts(t *testing.T) {
 	site.cardDates[101] = "2030-01-15"
 	mustScrape(t, site, db)
 	site.list(102)
-	mustScrape(t, site, db)
+	wait(t, site, db)
 	requireState(t, db, 0, 101)
 }
 
 func TestGoneSessionAlertsOnceAndAgainAfterReturning(t *testing.T) {
 	site, db := seeded(t, 101, 102)
 	site.list(102)
-	mustScrape(t, site, db)
-	mustScrape(t, site, db)
+	wait(t, site, db)
+	wait(t, site, db)
 	requireState(t, db, 1, 101, "removed_from_hub 2030-01-01 ")
 
 	// Back: recorded, the unsent alert is withdrawn, nothing new is sent.
 	site.list(101, 102)
 	mustScrape(t, site, db)
 	mustScrape(t, site, db)
-	requireState(t, db, 1, 101, "removed_from_hub 2030-01-01 ", "back_on_hub  ")
-	var status string
-	if err := db.QueryRow(`SELECT status FROM notifications WHERE triggered_by = 'change'`).Scan(&status); err != nil {
-		t.Fatal(err)
-	}
-	if status != "failed" {
-		t.Errorf("unsent removal alert is %q after the session returned, want failed", status)
-	}
+	requireState(t, db, 0, 101, "removed_from_hub 2030-01-01 ", "back_on_hub  ")
 
+	// It takes a full new wait to be announced again.
 	site.list(102)
-	mustScrape(t, site, db)
-	if n := alerts(t, db); n != 2 {
-		t.Errorf("%d alerts after a second removal, want 2", n)
+	later(t, site, db, time.Hour)
+	if n := alerts(t, db); n != 0 {
+		t.Errorf("%d alerts one run after it vanished again", n)
+	}
+	wait(t, site, db)
+	if n := alerts(t, db); n != 1 {
+		t.Errorf("%d alerts after a second removal, want 1", n)
 	}
 }
 
 func TestReturnWithANewDate(t *testing.T) {
 	site, db := seeded(t, 101, 102)
 	site.list(102)
-	mustScrape(t, site, db)
+	wait(t, site, db)
 	site.list(101, 102)
 	site.cardDates[101] = "2030-01-15"
 	mustScrape(t, site, db)
-	requireState(t, db, 2, 101, "removed_from_hub 2030-01-01 ", "back_on_hub  ", "date_changed 2030-01-01 2030-01-15")
+	requireState(t, db, 1, 101, "removed_from_hub 2030-01-01 ", "back_on_hub  ", "date_changed 2030-01-01 2030-01-15")
 }
 
 // A false "no longer listed" goes to a shared channel: each of these says
@@ -256,7 +264,7 @@ func TestNoRemovalAlert(t *testing.T) {
 			if tc.hubs == nil {
 				tc.hubs = []string{hubSlug}
 			}
-			_ = scrape(t, site, db, tc.hubs...)
+			wait(t, site, db, tc.hubs...)
 			requireState(t, db, 0, 101)
 		})
 	}
@@ -268,32 +276,28 @@ func TestListedSessionLearnsItsHub(t *testing.T) {
 	exec(t, db, `UPDATE events SET hub_slug = NULL`)
 	mustScrape(t, site, db)
 	site.list(102)
-	mustScrape(t, site, db)
+	wait(t, site, db)
 	requireState(t, db, 1, 101, "removed_from_hub 2030-01-01 ")
 }
 
+// Five gone from a hub are announced; six are a site change, and another hub's
+// are not counted with them.
 func TestMoreThanFiveRemovalsOnAHubSendNone(t *testing.T) {
-	site, db := seeded(t, 101, 102, 103, 104, 105, 106, 107)
-	site.more[otherHub] = []int64{201, 202}
-	mustScrape(t, site, db, hubSlug, otherHub)
-
-	site.list(107)
-	site.more[otherHub] = []int64{202}
-	mustScrape(t, site, db, hubSlug, otherHub)
-	requireState(t, db, 1, 101) // only the other hub's
-	if len(changes(t, db, 201)) != 1 {
-		t.Error("the other hub's removal was not recorded")
-	}
-
-	site.list(106, 107) // exactly five gone
-	mustScrape(t, site, db, hubSlug, otherHub)
-	if n := alerts(t, db); n != 6 {
-		t.Errorf("%d alerts, want 6", n)
+	for left, want := range map[int]int{1: 1, 2: 6} {
+		site, db := newHubSite(t, 101, 102, 103, 104, 105, 106, 107), migratedDB(t)
+		site.more[otherHub] = []int64{201, 202}
+		mustScrape(t, site, db, hubSlug, otherHub)
+		site.list([]int64{107, 106}[:left]...)
+		site.more[otherHub] = []int64{202}
+		wait(t, site, db, hubSlug, otherHub)
+		if n := alerts(t, db); n != want {
+			t.Errorf("%d left on the hub: %d alerts, want %d", left, n, want)
+		}
+		requireState(t, db, want, 101, "removed_from_hub 2030-01-01 ")
 	}
 }
 
-// The first run after the upgrade finds every move at once: there is no
-// limit on date moves.
+// There is no limit on date moves.
 func TestEveryMoveFoundInOneRunIsAlerted(t *testing.T) {
 	ids := []int64{101, 102, 103, 104, 105, 106, 107}
 	site, db := seeded(t, ids...)
@@ -334,22 +338,37 @@ func TestOverlappingRunsAlertOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			site, db := seeded(t, 101, 102)
 			change(site)
-			cfg := config.Config{UserAgent: "test", HubPages: []string{hubSlug}}
-			a, b := newScraper(cfg, site.srv.URL, db, newQueue(db)), newScraper(cfg, site.srv.URL, db, newQueue(db))
-			for _, s := range []*Scraper{a, b} {
-				if err := s.LoadKnownIDs(context.Background()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, s := range []*Scraper{a, b} {
-				if err := s.Discover(context.Background()); err != nil {
-					t.Fatal(err)
-				}
-			}
+			// One run short of taking 101 as gone, if it is not listed.
+			later(t, site, db, time.Minute)
+			later(t, site, db, time.Minute)
+			delivered(t, db)
+			exec(t, db, `DELETE FROM notifications WHERE triggered_by = 'change'`)
+			exec(t, db, `DELETE FROM event_changes`)
+			exec(t, db, `UPDATE events SET event_date = '2030-01-01'`)
+			site.now = site.now.Add(25 * time.Hour)
+			runOverlapping(t, site, db)
 			if n := alerts(t, db); n != 1 || len(changes(t, db, 101)) != 1 {
 				t.Errorf("%d alerts, changes %q; want one of each", n, changes(t, db, 101))
 			}
 		})
+	}
+}
+
+// runOverlapping has two scrapers load the same state, then both run.
+func runOverlapping(t *testing.T, site *hubSite, db *sql.DB) {
+	t.Helper()
+	cfg := config.Config{UserAgent: "test", HubPages: []string{hubSlug}}
+	a, b := newScraper(cfg, site.srv.URL, db, newQueue(db)), newScraper(cfg, site.srv.URL, db, newQueue(db))
+	for _, s := range []*Scraper{a, b} {
+		s.now = func() time.Time { return site.now }
+		if err := s.LoadKnownIDs(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []*Scraper{a, b} {
+		if err := s.Discover(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -376,13 +395,27 @@ func TestEventHiddenDuringTheRunNeverAlerts(t *testing.T) {
 	requireState(t, db, 0, 101)
 }
 
-// An unreadable change history fails the run's load; a hub that can't be
-// recorded only waits for the next run.
+// What a run can't record fails it, and so does an unreadable change history.
 func TestChangeTrackingFailures(t *testing.T) {
 	site, db := seeded(t, 101)
 	exec(t, db, `UPDATE events SET hub_slug = NULL`)
 	exec(t, db, `CREATE TRIGGER refuse BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
-	mustScrape(t, site, db)
+	if err := scrape(t, site, db, hubSlug); err == nil {
+		t.Error("run succeeded without recording the hub")
+	}
+	exec(t, db, `DROP TRIGGER refuse`)
+	exec(t, db, `UPDATE events SET missing_since = '2029-06-01T00:00:00Z'`)
+	exec(t, db, `CREATE TRIGGER refuse BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	if err := scrape(t, site, db, hubSlug); err == nil {
+		t.Error("run succeeded without clearing the missing mark")
+	}
+	site.list(102)
+	exec(t, db, `DROP TRIGGER refuse`)
+	exec(t, db, `UPDATE events SET hub_slug = ?`, hubSlug)
+	exec(t, db, `CREATE TRIGGER refuse BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	if err := scrape(t, site, db, hubSlug); err == nil {
+		t.Error("run succeeded without counting the missing session")
+	}
 
 	exec(t, db, `DROP TABLE notifications`)
 	exec(t, db, `DROP TABLE event_changes`)

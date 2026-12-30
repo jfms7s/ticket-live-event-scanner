@@ -31,7 +31,11 @@ func checkSession(t *testing.T, s event.Discovered, wantID int64) {
 }
 
 func TestParseHubSessionsRealPage(t *testing.T) {
-	sessions, err := ParseHubSessions(readTestdata(t, "hub-auchan-live-academia-maia-98164.html"))
+	sessions, unreadable, err := ParseHubSessions(readTestdata(t, "hub-auchan-live-academia-maia-98164.html"))
+	// One unreadable card would stop all "no longer listed" alerts.
+	if unreadable != 0 {
+		t.Errorf("%d cards without a readable ID", unreadable)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

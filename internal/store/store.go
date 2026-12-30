@@ -192,8 +192,9 @@ type migration func(ctx context.Context, tx *sql.Tx) error
 var migrations = []migration{createVersion1, addEventChanges}
 
 // eventChangesSchema is migration 2: the history of a stored session's date
-// moves and disappearances from its hub page, and the change a queued
-// notification announces (NULL: it announces the event itself).
+// moves and disappearances from its hub page, what the scraper remembers
+// between runs to report them (see package discovery), and the change a
+// queued notification announces (NULL: it announces the event itself).
 const eventChangesSchema = `
 CREATE TABLE event_changes (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -205,6 +206,10 @@ CREATE TABLE event_changes (
 );
 CREATE INDEX idx_event_changes_event ON event_changes(event_id);
 ALTER TABLE notifications ADD COLUMN change_id INTEGER REFERENCES event_changes(id);
+ALTER TABLE events ADD COLUMN date_compared BOOLEAN NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN hub_disagreed BOOLEAN NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN missing_since TEXT;
+ALTER TABLE events ADD COLUMN missing_runs INTEGER NOT NULL DEFAULT 0;
 `
 
 func addEventChanges(ctx context.Context, tx *sql.Tx) error {

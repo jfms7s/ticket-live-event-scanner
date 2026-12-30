@@ -98,18 +98,26 @@ const upsertEventSQL = `
 // processes overlapped), and nothing was sent twice because nothing was
 // queued twice.
 func (q *Queue) EnqueueDiscovered(ctx context.Context, d *event.Discovered) (bool, error) {
+	now := Format(q.now())
+	return q.inTx(ctx, func(tx *sql.Tx) (bool, error) {
+		if _, err := tx.ExecContext(ctx, upsertEventSQL,
+			d.EventID, d.Slug, d.Title, d.Venue, d.Category, d.EventDate, d.URL, d.ImageURL, now, d.HubSlug); err != nil {
+			return false, fmt.Errorf("store event %d: %w", d.EventID, err)
+		}
+		return enqueue(ctx, tx, d.EventID, ChannelTelegram, "discovered", "scraper", now, sql.NullInt64{})
+	})
+}
+
+// inTx runs write in one transaction and, after the commit, wakes the poller
+// if it queued something.
+func (q *Queue) inTx(ctx context.Context, write func(tx *sql.Tx) (queued bool, err error)) (bool, error) {
 	tx, err := q.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback()
 
-	now := Format(q.now())
-	if _, err := tx.ExecContext(ctx, upsertEventSQL,
-		d.EventID, d.Slug, d.Title, d.Venue, d.Category, d.EventDate, d.URL, d.ImageURL, now, d.HubSlug); err != nil {
-		return false, fmt.Errorf("store event %d: %w", d.EventID, err)
-	}
-	queued, err := enqueue(ctx, tx, d.EventID, ChannelTelegram, "discovered", "scraper", now, sql.NullInt64{})
+	queued, err := write(tx)
 	if err != nil {
 		return false, err
 	}
@@ -124,7 +132,8 @@ func (q *Queue) EnqueueDiscovered(ctx context.Context, d *event.Discovered) (boo
 
 // EnqueueRetry queues another Telegram notification for a stored event (the
 // dashboard's Retry): the change alert again if that is the latest one and it
-// has not been sent, else the event itself. The earlier rows stay as the
+// has not been sent (an untrue one has been withdrawn), else the event
+// itself. The earlier rows stay as the
 // history. It returns sql.ErrNoRows if there is no visible event with that
 // ID.
 func (q *Queue) EnqueueRetry(ctx context.Context, eventID int64) error {

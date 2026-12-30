@@ -225,14 +225,21 @@ func (p *Poller) process(ctx context.Context, r row) {
 	// may have gone out, and losing the record would repeat it after restart.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err != nil {
-		if ctx.Err() != nil {
-			return // cut short by the shutdown: the row stays due
-		}
+	p.recordOutcome(ctx, rctx, r, attempts, id, err)
+}
+
+// recordOutcome writes the result of an attempt to the row, on rctx; ctx is
+// the poller's.
+func (p *Poller) recordOutcome(ctx, rctx context.Context, r row, attempts int, id string, err error) {
+	switch {
+	case err == nil:
+		p.recordSuccess(rctx, r, id)
+	case errors.Is(err, errWithdrawn):
+		p.withdraw(rctx, r)
+	case ctx.Err() == nil:
 		p.recordFailure(rctx, r, attempts, err)
-		return
 	}
-	p.recordSuccess(rctx, r, id)
+	// Otherwise it was cut short by the shutdown: the row stays due.
 }
 
 // sendRecovering calls send and turns a panic in it into an error, so the
@@ -309,7 +316,7 @@ func (p *Poller) sender(r row) (func(ctx context.Context, eventID int64) (string
 		if p.Senders.Telegram == nil {
 			return nil, false
 		}
-		return p.telegramSender(r.changeID), true
+		return p.telegramSender(r), true
 	case outbox.ChannelEmail:
 		if p.Senders.Email == nil {
 			return nil, false
@@ -330,15 +337,18 @@ func (p *Poller) sender(r row) (func(ctx context.Context, eventID int64) (string
 	}, true
 }
 
-// telegramSender sends the event's announcement, or the alert for changeID
-// when that is set.
-func (p *Poller) telegramSender(changeID sql.NullInt64) func(ctx context.Context, eventID int64) (string, error) {
+// telegramSender sends the event's announcement, or the alert for r's change
+// when it has one.
+func (p *Poller) telegramSender(r row) func(ctx context.Context, eventID int64) (string, error) {
 	return func(ctx context.Context, eventID int64) (string, error) {
-		send, err := p.telegramMessage(ctx, eventID, changeID)
+		send, err := p.telegramMessage(ctx, eventID, r.changeID)
 		if err != nil {
 			return "", err
 		}
 		if err := p.paceTelegram(ctx); err != nil {
+			return "", err
+		}
+		if err := p.stillWanted(ctx, r); err != nil {
 			return "", err
 		}
 		// Deferred so that a panic counts too: the sender may have
@@ -346,6 +356,35 @@ func (p *Poller) telegramSender(changeID sql.NullInt64) func(ctx context.Context
 		defer func() { p.lastTelegram = p.Now() }()
 		return send(ctx)
 	}
+}
+
+// errWithdrawn means a change alert is not to be sent after all.
+var errWithdrawn = errors.New("the alert is withdrawn")
+
+// stillWanted is the last look before a change alert goes out: its row may
+// have been withdrawn since it was selected, or its event removed on the
+// dashboard.
+func (p *Poller) stillWanted(ctx context.Context, r row) error {
+	if !r.changeID.Valid {
+		return nil
+	}
+	var one int
+	err := p.DB.QueryRowContext(ctx, `
+		SELECT 1 FROM notifications AS n JOIN events AS e ON e.id = n.event_id
+		WHERE n.id = ? AND n.status = 'pending' AND e.hidden = 0`, r.id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errWithdrawn
+	}
+	return err
+}
+
+// withdraw deletes a row that is not to be sent: it is no failure.
+func (p *Poller) withdraw(ctx context.Context, r row) {
+	if _, err := p.DB.ExecContext(ctx, `DELETE FROM notifications WHERE id = ? AND status = 'pending'`, r.id); err != nil {
+		log.Printf("ERROR withdrawing notification %d: %v", r.id, err)
+		return
+	}
+	log.Printf("Withdrew the change alert %d for event %d", r.id, r.eventID)
 }
 
 // telegramMessage loads what is to be sent and returns the call that sends it.

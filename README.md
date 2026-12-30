@@ -11,13 +11,24 @@ Watches ticketline.pt for new events and posts each one to a Telegram chat, trac
 
 ## Change alerts
 
-Each hourly run also compares the hub cards with the stored sessions, at no extra requests. Only events that are not removed from the dashboard and are dated today or later (Europe/Lisbon) are compared.
+Each hourly run also compares the hub cards with the stored sessions, at no extra requests. Only events that are not removed from the dashboard are compared. A false or repeated alert on the shared channel costs more than a missed or late one, so every doubt says nothing.
 
-- **Date moved:** `📅 Date moved: Title`, `8 Nov 2026 → 15 Nov 2026`, venue and link. Cards carry the day only, so a change of time alone is not seen; the stored time of day is kept. Nothing is said when either date is missing or unreadable, when the card stands for several dates, when the card's date is already past, or when hub pages disagree. There is no limit on the number of date alerts in a run.
-- **No longer listed:** `⚠️ No longer listed: Title (was 8 Nov 2026)`, "It may be cancelled or moved." (plus "You have a ticket." when purchased) and link. Only when every hub page of the run parsed with at least one card and none lists the session, and only for a session whose own hub page was among them: pausing a watch announces nothing. A row stored before hubs were recorded learns its hub the next time a page lists it. More than 5 such sessions on one hub in a run are taken as a site change: none is announced and an `ERROR` is logged.
-- A session listed again is recorded and not announced (an unsent "no longer listed" alert for it is dropped), so a later removal is announced again.
-- The history is the `event_changes` table. It is saved in one transaction with the new date and the queued alert, so a retried or concurrent run announces a change once. Delivery is the same as for any notification (retries; a crash right after a send can repeat it).
-- The dashboard shows the latest Telegram notification of an event, change alerts included. **Retry** sends the latest change alert again if it has not been sent and is still true; otherwise it announces the event, as before.
+A run is **complete** when every watched hub page was scraped without error and every card on them had a readable ID.
+
+- **Date moved:** `📅 Date moved: Title`, `8 Nov 2026 → 15 Nov 2026`, venue and link.
+  - Cards carry the day only, so a change of time alone is not seen; the stored time of day is kept.
+  - The session's own hub page decides its date. If that page failed or doesn't list the session, nothing changes. Once a complete run shows it has left its own page and another watched page lists it, that page becomes its own.
+  - The first comparison of a session (including the first run after the upgrade) is saved without an alert. So is a date taken on changing hubs when the pages had shown it with different dates, or when it had changed hubs before.
+  - Nothing is said when either date is missing or unreadable, when the card stands for several dates, or when the date is past.
+  - There is no limit on the number of date alerts in a run.
+- **No longer listed:** `⚠️ No longer listed: Title (was 8 Nov 2026)`, "It may be cancelled or moved." (plus "You have a ticket." when purchased) and link.
+  - The session must be missing from every complete run for at least 24 hours and at least 3 such runs, and be dated tomorrow or later. So a cancellation is announced a day after it disappears at the earliest, and never for a session that is today or tomorrow when it disappears.
+  - An incomplete run doesn't count. Listing the session again, on any run, starts the wait from zero, also after it was announced.
+  - Only sessions whose own hub page is watched are counted: pausing a watch announces nothing. A row stored before hubs were recorded learns its hub the next time a page lists it.
+  - With more than 5 sessions missing from one hub when one would be announced, it is taken as a site change: all of them are recorded as gone without an alert, an `ERROR` is logged, and they stay quiet unless they are listed again.
+- **Queued alerts:** an alert that is no longer true (the session is listed again, or a newer date move replaces it) or whose event was removed on the dashboard is deleted unsent, so it shows nowhere as failed. A replacing date alert starts from the last date people were told; a date moved back before then says nothing.
+- The history is the `event_changes` table. A change is saved in one transaction with the new date and the queued alert, so a retried or concurrent run announces it once; a run that ran out of time still saves what it saw. Delivery is the same as for any notification (retries; a crash right after a send can repeat it). A change that lands while its predecessor is being sent does not stop that send.
+- The dashboard shows the latest Telegram notification of an event, change alerts included. **Retry** sends the latest change alert again if it has not been sent; otherwise it announces the event, as before.
 
 ## Weekly digest and its catch-up
 
@@ -77,7 +88,7 @@ All the app's state is the one SQLite file at `DATABASE_PATH`. Losing it, or goi
 Everything that happened after the backup was taken is lost, and some of it is sent again:
 
 - **Sessions first found after the backup are announced again.** The first scrape after the restart does not find them in the database and treats those still listed on ticketline.pt as new, so the shared channel gets each one a second time. With daily backups that is at most a day's worth.
-- **Date moves and removals seen after the backup are announced again** by the first scrape.
+- **Date moves and removals seen after the backup can be announced again:** moves by the first scrape, removals after their usual wait.
 - **Notifications still queued or retrying when the backup was taken are sent again,** even those delivered since (Telegram messages and calendar-invite emails).
 - **The weekly digest can be posted again.** Each week's digest is recorded as a row in the `digests` table (see "Weekly digest and its catch-up"). A restore between Sunday 19:00 and Monday 19:00 Lisbon of a backup taken before that Sunday's 19:00 has no row for the week, so the app treats the digest as missed and posts it to the shared channel a second time as a catch-up. To avoid it, do one of:
   - restore after Monday 19:00 Lisbon, when the catch-up window is over;

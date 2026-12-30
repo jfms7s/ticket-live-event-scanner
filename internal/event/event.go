@@ -52,6 +52,8 @@ type Changed struct {
 	OldDate   string
 	NewDate   string
 	Purchased bool
+	// Quiet saves the change without an alert.
+	Quiet bool
 }
 
 // NotificationSent is the result of a Telegram send that Telegram confirmed

@@ -1,16 +1,20 @@
 package discovery
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
@@ -40,11 +44,16 @@ type hubSite struct {
 	more map[string][]int64
 	// multi marks cards of sessions with several dates.
 	multi map[int64]bool
+	// pageDates overrides a card's date on one hub page.
+	pageDates map[string]map[int64]string
+	// now is the clock the change tracking runs see.
+	now time.Time
 }
 
 func newHubSite(t *testing.T, ids ...int64) *hubSite {
 	t.Helper()
-	h := &hubSite{ids: ids, detail: map[int64]http.HandlerFunc{}, detailFetches: map[int64]int{}, cardDates: map[int64]string{}, more: map[string][]int64{}, multi: map[int64]bool{}}
+	h := &hubSite{ids: ids, detail: map[int64]http.HandlerFunc{}, detailFetches: map[int64]int{}, cardDates: map[int64]string{}, more: map[string][]int64{}, multi: map[int64]bool{},
+		pageDates: map[string]map[int64]string{}, now: time.Date(2029, 6, 1, 12, 0, 0, 0, time.UTC)}
 	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.srv.Close)
 	return h
@@ -62,47 +71,56 @@ func (h *hubSite) serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if ids, ok := h.page(slug); ok {
+		h.serveHub(w, slug, ids)
+		return
+	}
+	h.serveDetail(w, r, slug)
+}
+
+// page is the sessions of the hub page at slug, if it is one.
+func (h *hubSite) page(slug string) ([]int64, bool) {
 	h.mu.Lock()
-	other, isMore := h.more[slug]
+	defer h.mu.Unlock()
+	if other, ok := h.more[slug]; ok {
+		return slices.Clone(other), true
+	}
+	return slices.Clone(h.ids), slug == hubSlug
+}
+
+func (h *hubSite) serveHub(w http.ResponseWriter, slug string, ids []int64) {
+	h.mu.Lock()
+	status := h.hubStatus
+	dates := maps.Clone(h.cardDates)
+	maps.Copy(dates, h.pageDates[slug])
 	h.mu.Unlock()
-	if slug == hubSlug || isMore {
-		h.mu.Lock()
-		ids := append([]int64(nil), h.ids...)
-		if isMore {
-			ids = append([]int64(nil), other...)
-		}
-		status := h.hubStatus
-		dates := make(map[int64]string, len(h.cardDates))
-		for id, d := range h.cardDates {
-			dates[id] = d
-		}
-		h.mu.Unlock()
-		if status != 0 {
-			w.WriteHeader(status)
-			return
-		}
-		var b strings.Builder
-		b.WriteString("<html><body><ul>")
-		for _, id := range ids {
-			date := dates[id]
-			if date == "" {
-				date = "2030-01-01"
-			}
-			class := ""
-			if h.multi[id] {
-				class = "has_multiple_sessions "
-			}
-			fmt.Fprintf(&b, `<li class="%s" itemscope itemtype="http://schema.org/Event">
+	if status != 0 {
+		w.WriteHeader(status)
+		return
+	}
+	var b strings.Builder
+	b.WriteString("<html><body><ul>")
+	for _, id := range ids {
+		h.writeCard(&b, id, cmp.Or(dates[id], "2030-01-01"))
+	}
+	b.WriteString("</ul></body></html>")
+	fmt.Fprint(w, b.String())
+}
+
+func (h *hubSite) writeCard(b *strings.Builder, id int64, date string) {
+	class := ""
+	if h.multi[id] {
+		class = "has_multiple_sessions "
+	}
+	fmt.Fprintf(b, `<li class="%s" itemscope itemtype="http://schema.org/Event">
 	<a itemprop="url" href="/evento/session-%d">
 		<h3 itemprop="name">Session %d</h3>
 		<span itemprop="startDate" content="%s">%s</span>
 	</a>
 </li>`, class, id, id, date, date)
-		}
-		b.WriteString("</ul></body></html>")
-		fmt.Fprint(w, b.String())
-		return
-	}
+}
+
+func (h *hubSite) serveDetail(w http.ResponseWriter, r *http.Request, slug string) {
 	idStr, ok := strings.CutPrefix(slug, "session-")
 	if !ok {
 		http.NotFound(w, r)
@@ -145,8 +163,8 @@ func (p *recordingPublisher) EnqueueDiscovered(ctx context.Context, d *event.Dis
 	return queued, err
 }
 
-func (p *recordingPublisher) ApplyChange(ctx context.Context, c event.Changed) (bool, error) {
-	return p.q.ApplyChange(ctx, c)
+func (p *recordingPublisher) ApplyChange(ctx context.Context, changes ...event.Changed) (bool, error) {
+	return p.q.ApplyChange(ctx, changes...)
 }
 
 func (p *recordingPublisher) count(id int64) int {

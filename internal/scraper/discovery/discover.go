@@ -18,8 +18,7 @@ import (
 // site-wide listings.
 func (s *Scraper) Discover(ctx context.Context) error {
 	today := s.now().In(lisbon).Format(dateLayout)
-	s.seen = map[int64][]parsedCard{}
-	s.parsed = map[string]bool{}
+	s.view = runView{seen: map[int64][]parsedCard{}, ok: map[string]bool{}}
 	err := s.scrapeHubs(ctx, today)
 	// The changes of the pages that did parse are saved even when another
 	// hub failed.
@@ -58,6 +57,8 @@ func (s *Scraper) scrapeHubs(ctx context.Context, today string) error {
 		if hub.Err != nil {
 			log.Printf("Error fetching hub page %s: %v", hubSlug, hub.Err)
 			errorCount++
+		} else {
+			s.view.ok[hubSlug] = true
 		}
 	}
 
@@ -113,7 +114,7 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 		return fmt.Errorf("fetch hub page %d: %w", hubID, err)
 	}
 
-	sessions, err := parse.ParseHubSessions(body)
+	sessions, unreadable, err := parse.ParseHubSessions(body)
 	if err != nil {
 		return fmt.Errorf("parse hub page %d: %w", hubID, err)
 	}
@@ -124,7 +125,7 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 		return fmt.Errorf("hub page %d: no session cards found (markup change?)", hubID)
 	}
 
-	s.see(hubSlug, sessions)
+	s.view.see(hubSlug, sessions, unreadable)
 	hub.SessionsSeen = len(sessions)
 	for _, sess := range sessions {
 		if isFutureSession(sess.EventDate, today) {

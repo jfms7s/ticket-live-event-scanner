@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jfms7s/ticket-live-event-scanner/internal/deliver"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 )
 
@@ -105,6 +106,14 @@ func closedPort(t *testing.T) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
+func requireChangeSender(t *testing.T, s deliver.Senders) {
+	t.Helper()
+	change := event.Changed{Kind: event.ChangeRemoved, Title: "T", OldDate: "2030-01-01"}
+	if id, err := s.Change(context.Background(), change); err != nil || id != "3" {
+		t.Errorf("change alert = %q, %v", id, err)
+	}
+}
+
 // Fully configured, both channels are enabled and their senders reach the
 // right backend: Telegram through a stubbed transport, email through a
 // local port nothing listens on.
@@ -130,10 +139,7 @@ func TestFromEnvEnablesBothChannelsAndTheirSendersWork(t *testing.T) {
 	if id, err := c.Senders.Telegram(ctx, d); err != nil || id != "3" {
 		t.Errorf("telegram sender = %q, %v", id, err)
 	}
-	change := event.Changed{Kind: event.ChangeRemoved, Title: "T", OldDate: "2030-01-01"}
-	if id, err := c.Senders.Change(ctx, change); err != nil || id != "3" {
-		t.Errorf("change alert = %q, %v", id, err)
-	}
+	requireChangeSender(t, c.Senders)
 	if id, err := c.Digest(ctx, "<b>digest</b>"); err != nil || id != "3" {
 		t.Errorf("digest sender = %q, %v", id, err)
 	}
