@@ -186,6 +186,9 @@ type migration func(ctx context.Context, tx *sql.Tx) error
 // references needs them turned off around the transaction, which the runner
 // does not do yet. A release refuses a database with a higher version than it
 // knows, so after a new migration the release before it no longer starts.
+// Releases from before schema versions don't check: on a database past
+// version 1 they start and put back what a migration removed, so never roll
+// back to one of those.
 var migrations = []migration{createVersion1}
 
 // Migrate brings the database up to the latest schema version. It writes
@@ -218,6 +221,9 @@ func schemaVersion(ctx context.Context, q interface {
 	var version int
 	if err := q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return 0, fmt.Errorf("read user_version: %w", err)
+	}
+	if version < 0 {
+		return 0, fmt.Errorf("the database has schema version %d, which no release writes: restore a backup", version)
 	}
 	if version > latest {
 		return 0, fmt.Errorf("the database is at schema version %d, but this release only knows up to %d: "+

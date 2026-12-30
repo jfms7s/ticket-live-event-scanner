@@ -194,6 +194,14 @@ func TestOpenRefusesANewerDatabase(t *testing.T) {
 	requireSame(t, "sqlite_master", dump(t, db, masterQuery), "")
 }
 
+func TestMigrateRefusesANegativeVersion(t *testing.T) {
+	db := openFile(t, filepath.Join(t.TempDir(), "x.db"))
+	mustExec(t, db, `PRAGMA user_version = -1`)
+	if err := Migrate(context.Background(), db); err == nil || !strings.Contains(err.Error(), "version -1") {
+		t.Fatalf("Migrate = %v, want an error naming version -1", err)
+	}
+}
+
 // The previous release ignores user_version and runs its statements again
 // (its ADD COLUMNs tolerate the duplicates), so a rollback to it starts.
 func TestPreviousReleaseStatementsRunOnAnUpgradedDatabase(t *testing.T) {
