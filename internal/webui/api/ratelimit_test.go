@@ -69,7 +69,7 @@ func retriggerLimited(h http.Handler, client string) bool {
 func requireGETsUnlimited(t *testing.T, h http.Handler, client string) {
 	t.Helper()
 	for i := 0; i < 3*clientBudget.burst; i++ {
-		for _, path := range []string{"/api/events", "/api/events/1", "/api/watches", "/api/notifications", "/healthz"} {
+		for _, path := range []string{"/api/events", "/api/runs", "/api/watches", "/healthz"} {
 			if rec := do(h, http.MethodGet, path, client, nil); rec.Code == http.StatusTooManyRequests {
 				t.Fatalf("GET %s was limited", path)
 			}

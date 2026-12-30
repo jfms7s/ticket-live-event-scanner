@@ -15,12 +15,9 @@ func (app *App) NewMux() *http.ServeMux {
 	mux.HandleFunc("GET /healthz", app.handleHealthz)
 
 	mux.HandleFunc("GET /api/events", app.handleListEvents)
-	mux.HandleFunc("GET /api/events/{id}", app.handleGetEvent)
 	outbound("POST /api/events/{id}/retrigger", app.handleRetrigger)
 	outbound("PATCH /api/events/{id}/purchased", app.handleSetPurchased)
 	mutate("DELETE /api/events/{id}", app.handleDeleteEvent)
-
-	mux.HandleFunc("GET /api/notifications", app.handleListNotifications)
 
 	// Scraper run log, and its health for Prometheus
 	mux.HandleFunc("GET /api/runs", app.handleListRuns)

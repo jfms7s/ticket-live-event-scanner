@@ -2,13 +2,10 @@ package api
 
 import (
 	"database/sql"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/jfms7s/ticket-live-event-scanner/internal/webui/repository"
 )
 
 func insertPlainEvent(t *testing.T, app *App, id string) {
@@ -44,17 +41,9 @@ func patchPurchased(t *testing.T, server *httptest.Server, id, body string) {
 	}
 }
 
-func getInvite(t *testing.T, server *httptest.Server, id string) (status, errMsg *string) {
+func getInvite(t *testing.T, db *sql.DB, id int64) (status, errMsg *string) {
 	t.Helper()
-	resp, err := http.Get(server.URL + "/api/events/" + id)
-	if err != nil {
-		t.Fatalf("GET: %v", err)
-	}
-	defer resp.Body.Close()
-	var ev repository.EventResponse
-	if err := json.NewDecoder(resp.Body).Decode(&ev); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
+	ev := storedEvent(t, db, id)
 	return ev.InviteStatus, ev.InviteError
 }
 
@@ -62,13 +51,13 @@ func TestSetPurchasedMarksInvitePending(t *testing.T) {
 	app, server := plainServer(t)
 	insertPlainEvent(t, app, "5")
 
-	if status, _ := getInvite(t, server, "5"); status != nil {
+	if status, _ := getInvite(t, app.db, 5); status != nil {
 		t.Fatalf("invite_status before purchase = %q, want null", *status)
 	}
 
 	patchPurchased(t, server, "5", `{"purchased":true}`)
 
-	status, errMsg := getInvite(t, server, "5")
+	status, errMsg := getInvite(t, app.db, 5)
 	if status == nil || *status != "pending" || errMsg != nil {
 		t.Fatalf("invite = (%v, %v), want (pending, null)", status, errMsg)
 	}
@@ -89,7 +78,7 @@ func TestSetPurchasedIsAtomicWithItsInvite(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", resp.StatusCode)
 	}
-	status, _ := getInvite(t, server, "6")
+	status, _ := getInvite(t, app.db, 6)
 	if status != nil {
 		t.Fatalf("invite_status = %q after a failed purchase, want null", *status)
 	}
@@ -132,7 +121,7 @@ func TestSetPurchasedAgainAfterUntickPublishesAgain(t *testing.T) {
 	if n := queued(t, db, "email"); n != 2 {
 		t.Fatalf("published %d purchased messages, want 2", n)
 	}
-	status, errMsg := getInvite(t, server, "8")
+	status, errMsg := getInvite(t, app.db, 8)
 	if status == nil || *status != "pending" || errMsg != nil {
 		t.Fatalf("invite = (%v, %v), want (pending, null)", status, errMsg)
 	}

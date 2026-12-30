@@ -18,7 +18,6 @@ func TestQueriesFailOnAClosedDatabase(t *testing.T) {
 		"GetEvent":                 func() error { _, err := GetEvent(ctx, db, 1, now); return err },
 		"SetEventPurchased":        func() error { _, err := SetEventPurchased(ctx, db, 1, true); return err },
 		"HideEvent":                func() error { return HideEvent(ctx, db, 1) },
-		"ListNotifications":        func() error { _, err := ListNotifications(ctx, db, ""); return err },
 		"GetNotificationsForEvent": func() error { _, err := GetNotificationsForEvent(ctx, db, 1); return err },
 		"listNotificationsByEvent": func() error { _, err := listNotificationsByEvent(ctx, db); return err },
 	}

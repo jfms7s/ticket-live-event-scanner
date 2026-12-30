@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/webui/repository"
 )
@@ -18,16 +22,6 @@ func TestListEventsEmpty(t *testing.T) {
 	}
 }
 
-func TestGetEventFound(t *testing.T) {
-	app, srv := plainServer(t)
-	insertEvent(t, app.db, 98164, "auchan-live-academia-maia-98164")
-	var ev repository.EventResponse
-	getJSON(t, srv, "/api/events/98164", &ev)
-	if ev.ID != 98164 {
-		t.Fatalf("Expected event ID 98164, got %d", ev.ID)
-	}
-}
-
 // TestEventRequestErrors covers the 4xx answers of the event routes.
 func TestEventRequestErrors(t *testing.T) {
 	_, srv := plainServer(t)
@@ -35,9 +29,7 @@ func TestEventRequestErrors(t *testing.T) {
 		name, method, path, body string
 		want                     int
 	}{
-		{"get unknown", http.MethodGet, "/api/events/99999", "", http.StatusNotFound},
 		{"list bad status", http.MethodGet, "/api/events?status=bogus", "", http.StatusBadRequest},
-		{"get bad id", http.MethodGet, "/api/events/not-a-number", "", http.StatusBadRequest},
 		{"retrigger unknown", http.MethodPost, "/api/events/99999/retrigger", "", http.StatusNotFound},
 		{"retrigger bad id", http.MethodPost, "/api/events/x/retrigger", "", http.StatusBadRequest},
 		{"purchased unknown", http.MethodPatch, "/api/events/99999/purchased", `{"purchased":true}`, http.StatusNotFound},
@@ -58,11 +50,9 @@ func TestEventRoutesAnswer500WhenTheDatabaseFails(t *testing.T) {
 	app.db.Close()
 	for _, c := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/events", ""},
-		{http.MethodGet, "/api/events/1", ""},
 		{http.MethodPost, "/api/events/1/retrigger", ""},
 		{http.MethodPatch, "/api/events/1/purchased", `{"purchased":true}`},
 		{http.MethodDelete, "/api/events/1", ""},
-		{http.MethodGet, "/api/notifications", ""},
 	} {
 		t.Run(c.method+" "+c.path, func(t *testing.T) {
 			code, body := send(t, srv, c.method, c.path, c.body)
@@ -127,8 +117,7 @@ func TestSetPurchasedSuccess(t *testing.T) {
 		{false, 1},
 	} {
 		expectStatus(t, srv, http.MethodPatch, "/api/events/98164/purchased", fmt.Sprintf(`{"purchased":%t}`, c.purchased), http.StatusOK)
-		var ev repository.EventResponse
-		getJSON(t, srv, "/api/events/98164", &ev)
+		ev := storedEvent(t, app.db, 98164)
 		if ev.Purchased != c.purchased {
 			t.Fatalf("Expected purchased=%t after PATCH, got %t", c.purchased, ev.Purchased)
 		}
@@ -153,7 +142,9 @@ func TestDeleteEventHidesIt(t *testing.T) {
 	}
 
 	expectStatus(t, srv, http.MethodDelete, "/api/events/98164", "", http.StatusNoContent)
-	expectStatus(t, srv, http.MethodGet, "/api/events/98164", "", http.StatusNotFound)
+	if _, err := repository.GetEvent(context.Background(), db, 98164, time.Now()); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("GetEvent after DELETE: err = %v, want sql.ErrNoRows", err)
+	}
 
 	var notifCount int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM notifications WHERE event_id = ?`, 98164).Scan(&notifCount); err != nil {
