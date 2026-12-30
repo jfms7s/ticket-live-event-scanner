@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// Schema is applied with CREATE TABLE IF NOT EXISTS, so it is safe to run
-// on every service startup that needs it (currently just web-ui-api).
+// Schema is the tables and indexes of schema version 1. It is frozen: change
+// the database with a new migration (see migrations), not by editing it.
 //
 // Date and time columns are TEXT, not DATE/TIMESTAMP: the code writes and
 // reads them as text, and a DATE-typed column makes modernc.org/sqlite
@@ -87,11 +87,10 @@ CREATE INDEX IF NOT EXISTS idx_notifications_event_id ON notifications(event_id)
 CREATE INDEX IF NOT EXISTS idx_events_discovered_at ON events(discovered_at);
 `
 
-// addedEventColumns are events columns added after the table already
-// existed in production, where CREATE TABLE IF NOT EXISTS in Schema is a
-// no-op. Migrate adds each one with ALTER TABLE. Every definition must be
-// valid for ADD COLUMN on a table with rows (nullable, or NOT NULL with a
-// default) and must match its line in Schema.
+// addedEventColumns are events columns added, before schema versions, after
+// the table already existed in production, where CREATE TABLE IF NOT EXISTS
+// in Schema is a no-op. Migration 1 adds each one with ALTER TABLE, and each
+// matches its line in Schema. Frozen, like Schema.
 var addedEventColumns = []string{
 	"purchased BOOLEAN NOT NULL DEFAULT 0",
 	"invite_status TEXT CHECK (invite_status IN ('pending','sent','failed'))",
@@ -105,7 +104,7 @@ var addedEventColumns = []string{
 }
 
 // addedNotificationColumns are notifications columns added after the
-// table already existed in production; same rules as addedEventColumns.
+// table already existed in production; frozen, like addedEventColumns.
 var addedNotificationColumns = []string{
 	// delivery_seq numbered the discovery message a row was made for, back
 	// when notifications arrived over a message stream. Nothing writes it
@@ -119,7 +118,7 @@ var addedNotificationColumns = []string{
 	"last_attempt_started_at TEXT",
 }
 
-// postColumnIndexes reference added columns, so Migrate creates them after
+// postColumnIndexes reference added columns, so migration 1 creates them after
 // the ADD COLUMNs rather than in Schema, which runs first and would fail on
 // an older table that lacks the column. SQLite treats NULLs as distinct in
 // a UNIQUE index, so rows without delivery_seq never conflict.
@@ -129,9 +128,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_dedup ON notifications(event
 CREATE INDEX IF NOT EXISTS idx_notifications_due ON notifications(next_attempt_at) WHERE status = 'pending';
 `
 
+// execer is what addColumn needs of a transaction or database.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // addColumn runs ALTER TABLE ... ADD COLUMN, treating "duplicate column
 // name" as already applied, since SQLite has no ADD COLUMN IF NOT EXISTS.
-func addColumn(ctx context.Context, db *sql.DB, table, def string) error {
+// Only migration 1 needs that: production has its columns at version 0.
+func addColumn(ctx context.Context, db execer, table, def string) error {
 	if _, err := db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+def); err != nil {
 		if !strings.Contains(err.Error(), "duplicate column name") {
 			name, _, _ := strings.Cut(def, " ")
@@ -141,28 +146,108 @@ func addColumn(ctx context.Context, db *sql.DB, table, def string) error {
 	return nil
 }
 
-// Migrate applies Schema, then adds any columns an older database lacks
-// and the indexes on them. Safe to call repeatedly.
-func Migrate(ctx context.Context, db *sql.DB) error {
-	if _, err := db.ExecContext(ctx, Schema); err != nil {
-		return fmt.Errorf("migrate schema: %w", err)
+// createVersion1 is migration 1: it creates the schema on a fresh database,
+// and on one from before schema versions adds whatever it lacks.
+func createVersion1(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, Schema); err != nil {
+		return fmt.Errorf("tables: %w", err)
 	}
 
 	for _, col := range addedEventColumns {
-		if err := addColumn(ctx, db, "events", col); err != nil {
-			return fmt.Errorf("migrate schema: %w", err)
+		if err := addColumn(ctx, tx, "events", col); err != nil {
+			return err
 		}
 	}
 
 	for _, col := range addedNotificationColumns {
-		if err := addColumn(ctx, db, "notifications", col); err != nil {
-			return fmt.Errorf("migrate schema: %w", err)
+		if err := addColumn(ctx, tx, "notifications", col); err != nil {
+			return err
 		}
 	}
 
-	if _, err := db.ExecContext(ctx, postColumnIndexes); err != nil {
-		return fmt.Errorf("migrate indexes: %w", err)
+	if _, err := tx.ExecContext(ctx, postColumnIndexes); err != nil {
+		return fmt.Errorf("indexes: %w", err)
 	}
 
 	return nil
+}
+
+// migration takes the schema up one version, inside tx.
+type migration func(ctx context.Context, tx *sql.Tx) error
+
+// migrations[i] takes a database from PRAGMA user_version i to i+1.
+//
+// To change the schema, append a func here (createVersion1 is migration 1, so
+// the next is migration 2) and leave the earlier ones as they are: databases
+// already past them never run them again. A migration runs once, in one
+// transaction with its version number, so it needs no IF NOT EXISTS and no
+// tolerance of errors. Foreign keys are on, and SQLite ignores PRAGMA
+// foreign_keys inside a transaction: rebuilding a table that another one
+// references needs them turned off around the transaction, which the runner
+// does not do yet. A release refuses a database with a higher version than it
+// knows, so after a new migration the release before it no longer starts.
+var migrations = []migration{createVersion1}
+
+// Migrate brings the database up to the latest schema version. It writes
+// nothing when the database is already there, and fails on a newer one. db
+// should come from OpenSQLite: its immediate transactions are what make two
+// processes migrating at once take turns.
+func Migrate(ctx context.Context, db *sql.DB) error {
+	return migrate(ctx, db, migrations)
+}
+
+func migrate(ctx context.Context, db *sql.DB, steps []migration) error {
+	version, err := schemaVersion(ctx, db, len(steps))
+	if err != nil {
+		return fmt.Errorf("migrate schema: %w", err)
+	}
+
+	for i := version; i < len(steps); i++ {
+		if err := applyMigration(ctx, db, i+1, steps); err != nil {
+			return fmt.Errorf("migrate schema to version %d: %w", i+1, err)
+		}
+	}
+
+	return nil
+}
+
+// schemaVersion reads PRAGMA user_version and refuses one above latest.
+func schemaVersion(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, latest int) (int, error) {
+	var version int
+	if err := q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read user_version: %w", err)
+	}
+	if version > latest {
+		return 0, fmt.Errorf("the database is at schema version %d, but this release only knows up to %d: "+
+			"run the newer release that upgraded it (or a later one), or restore a backup taken before the upgrade", version, latest)
+	}
+	return version, nil
+}
+
+// applyMigration runs steps[version-1] and records version, both or neither.
+func applyMigration(ctx context.Context, db *sql.DB, version int, steps []migration) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // a no-op after Commit
+
+	// Read again now the write lock is held: another process may have
+	// migrated while this one waited for it.
+	current, err := schemaVersion(ctx, tx, len(steps))
+	if err != nil || current >= version {
+		return err
+	}
+
+	if err := steps[version-1](ctx, tx); err != nil {
+		return err
+	}
+	// PRAGMA takes no bound parameters.
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+		return fmt.Errorf("set user_version: %w", err)
+	}
+
+	return tx.Commit()
 }
