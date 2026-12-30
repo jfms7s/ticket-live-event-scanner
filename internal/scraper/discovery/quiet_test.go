@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"math/rand/v2"
+	"net/http"
 	"testing"
 	"time"
 )
@@ -157,6 +158,18 @@ func TestSessionGoneBeforeTheUpgradeIsNeverAnnounced(t *testing.T) {
 	site.list(102)
 	wait(t, site, db)
 	requireState(t, db, 1, 101, "removed_from_hub 2030-01-01 ")
+}
+
+// The hub page itself was read, so its cards count, whatever happens to a new
+// session's own page.
+func TestBrokenDetailPageDoesNotSilenceItsHub(t *testing.T) {
+	site, db := seeded(t, 101, 102)
+	site.detail[103] = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }
+	site.cardDates[102] = "2030-01-15"
+	site.list(102, 103)
+	wait(t, site, db)
+	requireState(t, db, 2, 101, "removed_from_hub 2030-01-01 ")
+	requireState(t, db, 2, 102, "date_changed 2030-01-01 2030-01-15")
 }
 
 // Point 8: a card without a readable id may be any session.

@@ -78,10 +78,12 @@ func untrueAfter(kind string) string {
 }
 
 // withdraw deletes the event's unsent alerts of one kind of change and returns
-// the old date of the first of them, or "" if there was none.
+// the old date of the first of them, or "" if there was none. A change that a
+// retry got through was told, whatever became of its first alert.
 func withdraw(ctx context.Context, tx *sql.Tx, eventID int64, kind string) (string, error) {
 	const unsent = `FROM notifications AS n JOIN event_changes AS c ON c.id = n.change_id
-		WHERE n.event_id = ? AND n.status <> 'sent' AND c.kind = ?`
+		WHERE n.event_id = ? AND c.kind = ? AND NOT EXISTS (
+			SELECT 1 FROM notifications AS s WHERE s.change_id = c.id AND s.status = 'sent')`
 	var told string
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE(c.old_date, '') `+unsent+` ORDER BY c.id LIMIT 1`, eventID, kind).Scan(&told)
 	if errors.Is(err, sql.ErrNoRows) {

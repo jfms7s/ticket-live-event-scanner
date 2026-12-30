@@ -135,6 +135,23 @@ func TestDateMovedBackBeforeAnyoneWasToldSaysNothing(t *testing.T) {
 	}
 }
 
+// An alert that was given up on and then sent by Retry was told all the same:
+// moving back is news, not an undone move.
+func TestMoveBackAfterARetriedAlertIsAnnounced(t *testing.T) {
+	f := newChangeFixture(t)
+	f.apply(t, move("2030-01-01", "2030-01-08"))
+	mustExec(t, f.db, `UPDATE notifications SET status = 'failed', next_attempt_at = NULL`)
+	if err := f.q.EnqueueRetry(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(t)
+	f.apply(t, move("2030-01-08", "2030-01-01"))
+	f.deliver(t)
+	if len(f.sent) != 2 || f.sent[1].OldDate != "2030-01-08" || f.sent[1].NewDate != "2030-01-01" {
+		t.Errorf("sent %+v, want the move and the move back", f.sent)
+	}
+}
+
 // Point 7: a cancelled alert is not a failure.
 func TestCancelledAlertLeavesNoFailure(t *testing.T) {
 	f := newChangeFixture(t)

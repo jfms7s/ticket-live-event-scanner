@@ -51,8 +51,9 @@ type parsedCard struct {
 type runView struct {
 	// seen is the cards by event, from every page that had any.
 	seen map[int64][]parsedCard
-	// ok is the hub pages that were scraped without error.
-	ok map[string]bool
+	// read is the hub pages whose cards were read, even if fetching a new
+	// session from one of them failed.
+	read map[string]bool
 	// unreadable: some card had no readable ID, so it may be any session.
 	unreadable bool
 }
@@ -82,6 +83,7 @@ func (s *Scraper) loadTracked(ctx context.Context) error {
 
 // see notes the cards of a hub page that parsed.
 func (v *runView) see(hubSlug string, cards []event.Discovered, unreadable int) {
+	v.read[hubSlug] = true
 	v.unreadable = v.unreadable || unreadable > 0
 	for _, c := range cards {
 		day := dayOf(c.EventDate)
@@ -92,12 +94,12 @@ func (v *runView) see(hubSlug string, cards []event.Discovered, unreadable int) 
 	}
 }
 
-// complete reports whether every configured hub page was scraped and every
-// card could be read: only then does a session on none of them count as
+// complete reports whether every configured hub page and every card on
+// it could be read: only then does a session on none of them count as
 // missing.
 func (s *Scraper) complete() bool {
 	return !s.view.unreadable &&
-		!slices.ContainsFunc(s.cfg.HubPages, func(hub string) bool { return !s.view.ok[hub] })
+		!slices.ContainsFunc(s.cfg.HubPages, func(hub string) bool { return !s.view.read[hub] })
 }
 
 // dayOf is the YYYY-MM-DD day of a date or date and time, or "" if it has
@@ -158,17 +160,6 @@ func (s *Scraper) applySeen(ctx context.Context, id int64, e trackedEvent, today
 	return s.compareDate(ctx, id, e, today)
 }
 
-// usable are the session's cards from the hub pages that did not fail.
-func (v *runView) usable(id int64) []parsedCard {
-	var out []parsedCard
-	for _, c := range v.seen[id] {
-		if v.ok[c.hubSlug] {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 // dateSource is where a session's date is to be read this run.
 type dateSource struct {
 	// cards are the cards of hub, the session's own hub from now on.
@@ -182,18 +173,18 @@ type dateSource struct {
 // hub, never another's while that one may still list it. Once a complete run
 // shows it has left its hub, the hub that lists it instead takes over.
 func (s *Scraper) source(id int64, e trackedEvent) (dateSource, bool) {
-	usable := s.view.usable(id)
-	src := dateSource{quiet: !e.compared, disagreed: e.disagreed || len(cardDays(usable)) > 1}
-	if own := cardsOfHub(usable, e.hubSlug); len(own) > 0 {
+	cards := s.view.seen[id]
+	src := dateSource{quiet: !e.compared, disagreed: e.disagreed || len(cardDays(cards)) > 1}
+	if own := cardsOfHub(cards, e.hubSlug); len(own) > 0 {
 		src.cards, src.hub = own, e.hubSlug
 		return src, true
 	}
 	// An old row learns its hub from pages that agree; a known one is left
 	// only on a complete run.
-	if len(usable) == 0 || len(cardDays(usable)) > 1 || (e.hubSlug != "" && !s.complete()) {
+	if len(cards) == 0 || len(cardDays(cards)) > 1 || (e.hubSlug != "" && !s.complete()) {
 		return src, false
 	}
-	src.cards, src.hub = usable, usable[0].hubSlug
+	src.cards, src.hub = cards, cards[0].hubSlug
 	if e.hubSlug != "" {
 		// Changing hubs again is not announced: two pages taking turns
 		// would move the date back and forth.

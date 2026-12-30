@@ -13,7 +13,7 @@ Watches ticketline.pt for new events and posts each one to a Telegram chat, trac
 
 Each hourly run also compares the hub cards with the stored sessions, at no extra requests. Only events that are not removed from the dashboard are compared. A false or repeated alert on the shared channel costs more than a missed or late one, so every doubt says nothing.
 
-A run is **complete** when every watched hub page was scraped without error and every card on them had a readable ID.
+A run is **complete** when every watched hub page could be read and every card on them had a readable ID. A new session whose own page fails doesn't make a run incomplete.
 
 - **Date moved:** `📅 Date moved: Title`, `8 Nov 2026 → 15 Nov 2026`, venue and link.
   - Cards carry the day only, so a change of time alone is not seen; the stored time of day is kept.

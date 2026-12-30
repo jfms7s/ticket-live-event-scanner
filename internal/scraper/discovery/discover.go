@@ -18,7 +18,7 @@ import (
 // site-wide listings.
 func (s *Scraper) Discover(ctx context.Context) error {
 	today := s.now().In(lisbon).Format(dateLayout)
-	s.view = runView{seen: map[int64][]parsedCard{}, ok: map[string]bool{}}
+	s.view = runView{seen: map[int64][]parsedCard{}, read: map[string]bool{}}
 	err := s.scrapeHubs(ctx, today)
 	// The changes of the pages that did parse are saved even when another
 	// hub failed.
@@ -57,8 +57,6 @@ func (s *Scraper) scrapeHubs(ctx context.Context, today string) error {
 		if hub.Err != nil {
 			log.Printf("Error fetching hub page %s: %v", hubSlug, hub.Err)
 			errorCount++
-		} else {
-			s.view.ok[hubSlug] = true
 		}
 	}
 
