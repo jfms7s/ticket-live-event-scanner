@@ -189,7 +189,28 @@ type migration func(ctx context.Context, tx *sql.Tx) error
 // Releases from before schema versions don't check: on a database past
 // version 1 they start and put back what a migration removed, so never roll
 // back to one of those.
-var migrations = []migration{createVersion1}
+var migrations = []migration{createVersion1, addEventChanges}
+
+// eventChangesSchema is migration 2: the history of a stored session's date
+// moves and disappearances from its hub page, and the change a queued
+// notification announces (NULL: it announces the event itself).
+const eventChangesSchema = `
+CREATE TABLE event_changes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id    INTEGER NOT NULL REFERENCES events(id),
+    kind        TEXT NOT NULL CHECK (kind IN ('date_changed','removed_from_hub','back_on_hub')),
+    old_date    TEXT,
+    new_date    TEXT,
+    detected_at TEXT NOT NULL
+);
+CREATE INDEX idx_event_changes_event ON event_changes(event_id);
+ALTER TABLE notifications ADD COLUMN change_id INTEGER REFERENCES event_changes(id);
+`
+
+func addEventChanges(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, eventChangesSchema)
+	return err
+}
 
 // Migrate brings the database up to the latest schema version. It writes
 // nothing when the database is already there, and fails on a newer one. db

@@ -77,6 +77,7 @@ func extractEventFromCard(n *html.Node) *event.Discovered {
 	evt.EventDate = itemprops["startDate"]
 
 	evt.Category = extractCategory(n)
+	evt.MultipleSessions = hasClass(n, "has_multiple_sessions")
 
 	return evt
 }

@@ -144,17 +144,17 @@ func TestSendersFailCleanlyForUnknownChannelsAndMissingEvents(t *testing.T) {
 	p := f.poller(Senders{Telegram: (&tg{}).send, Email: (&mail{}).send})
 	ctx := context.Background()
 
-	send, ok := p.sender("sms")
+	send, ok := p.sender(row{channel: "sms"})
 	if _, err := send(ctx, 1); !ok || err == nil || !strings.Contains(err.Error(), `unknown notification channel "sms"`) {
 		t.Errorf("unknown channel: ok=%v, error=%v", ok, err)
 	}
 	for _, channel := range []string{outbox.ChannelTelegram, outbox.ChannelEmail} {
-		send, _ := p.sender(channel)
+		send, _ := p.sender(row{channel: channel})
 		if _, err := send(ctx, 404); !errors.Is(err, errEventGone) {
 			t.Errorf("%s sender for a missing event: error = %v, want errEventGone", channel, err)
 		}
 	}
-	if _, ok := f.poller(Senders{}).sender(outbox.ChannelEmail); ok {
+	if _, ok := f.poller(Senders{}).sender(row{channel: outbox.ChannelEmail}); ok {
 		t.Error("email sender reported enabled without a sender")
 	}
 }
@@ -163,7 +163,7 @@ func TestSendersReportAnUnreadableEvent(t *testing.T) {
 	f := newFixture(t)
 	p := f.poller(Senders{Telegram: (&tg{}).send})
 	f.db.Close()
-	send, _ := p.sender(outbox.ChannelTelegram)
+	send, _ := p.sender(row{channel: outbox.ChannelTelegram})
 	if _, err := send(context.Background(), 1); err == nil || !strings.Contains(err.Error(), "load event 1") {
 		t.Errorf("error = %v, want the wrapped load error", err)
 	}

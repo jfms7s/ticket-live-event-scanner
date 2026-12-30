@@ -109,7 +109,7 @@ func (q *Queue) EnqueueDiscovered(ctx context.Context, d *event.Discovered) (boo
 		d.EventID, d.Slug, d.Title, d.Venue, d.Category, d.EventDate, d.URL, d.ImageURL, now, d.HubSlug); err != nil {
 		return false, fmt.Errorf("store event %d: %w", d.EventID, err)
 	}
-	queued, err := enqueue(ctx, tx, d.EventID, ChannelTelegram, "discovered", "scraper", now)
+	queued, err := enqueue(ctx, tx, d.EventID, ChannelTelegram, "discovered", "scraper", now, sql.NullInt64{})
 	if err != nil {
 		return false, err
 	}
@@ -123,8 +123,10 @@ func (q *Queue) EnqueueDiscovered(ctx context.Context, d *event.Discovered) (boo
 }
 
 // EnqueueRetry queues another Telegram notification for a stored event (the
-// dashboard's Retry). The earlier rows stay as the history. It returns
-// sql.ErrNoRows if there is no visible event with that ID.
+// dashboard's Retry): the change alert again if that is the latest one and it
+// has not been sent, else the event itself. The earlier rows stay as the
+// history. It returns sql.ErrNoRows if there is no visible event with that
+// ID.
 func (q *Queue) EnqueueRetry(ctx context.Context, eventID int64) error {
 	tx, err := q.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -136,9 +138,13 @@ func (q *Queue) EnqueueRetry(ctx context.Context, eventID int64) error {
 	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM events WHERE id = ? AND hidden = 0`, eventID).Scan(&one); err != nil {
 		return err
 	}
+	changeID, err := unsentChange(ctx, tx, eventID)
+	if err != nil {
+		return err
+	}
 	now := q.now()
 	key := "retry-" + strconv.FormatInt(now.UnixNano(), 10)
-	if _, err := enqueue(ctx, tx, eventID, ChannelTelegram, key, "manual-retry", Format(now)); err != nil {
+	if _, err := enqueue(ctx, tx, eventID, ChannelTelegram, key, "manual-retry", Format(now), changeID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -153,18 +159,18 @@ func (q *Queue) EnqueueRetry(ctx context.Context, eventID int64) error {
 // again queues a second invite.
 func EnqueueInvite(ctx context.Context, tx Execer, eventID int64, now time.Time) error {
 	key := "purchased-" + strconv.FormatInt(now.UnixNano(), 10)
-	_, err := enqueue(ctx, tx, eventID, ChannelEmail, key, "purchase", Format(now))
+	_, err := enqueue(ctx, tx, eventID, ChannelEmail, key, "purchase", Format(now), sql.NullInt64{})
 	return err
 }
 
 // enqueue inserts one due notification; (event, channel, dedup key) is
 // unique, so the same key twice queues once.
-func enqueue(ctx context.Context, x Execer, eventID int64, channel, dedupKey, triggeredBy, now string) (bool, error) {
+func enqueue(ctx context.Context, x Execer, eventID int64, channel, dedupKey, triggeredBy, now string, changeID sql.NullInt64) (bool, error) {
 	res, err := x.ExecContext(ctx, `
-		INSERT INTO notifications (event_id, status, triggered_by, attempted_at, channel, dedup_key, attempts, next_attempt_at)
-		VALUES (?, 'pending', ?, ?, ?, ?, 0, ?)
+		INSERT INTO notifications (event_id, status, triggered_by, attempted_at, channel, dedup_key, attempts, next_attempt_at, change_id)
+		VALUES (?, 'pending', ?, ?, ?, ?, 0, ?, ?)
 		ON CONFLICT(event_id, channel, dedup_key) DO NOTHING`,
-		eventID, triggeredBy, now, channel, dedupKey, now)
+		eventID, triggeredBy, now, channel, dedupKey, now, changeID)
 	if err != nil {
 		return false, fmt.Errorf("queue %s notification for event %d: %w", channel, eventID, err)
 	}

@@ -35,11 +35,16 @@ type hubSite struct {
 	cardDates map[int64]string
 	// hubStatus, when set, is the hub page's HTTP status.
 	hubStatus int
+	// more are further hub pages: slug to the sessions they list. A nil
+	// list is a page without cards.
+	more map[string][]int64
+	// multi marks cards of sessions with several dates.
+	multi map[int64]bool
 }
 
 func newHubSite(t *testing.T, ids ...int64) *hubSite {
 	t.Helper()
-	h := &hubSite{ids: ids, detail: map[int64]http.HandlerFunc{}, detailFetches: map[int64]int{}, cardDates: map[int64]string{}}
+	h := &hubSite{ids: ids, detail: map[int64]http.HandlerFunc{}, detailFetches: map[int64]int{}, cardDates: map[int64]string{}, more: map[string][]int64{}, multi: map[int64]bool{}}
 	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.srv.Close)
 	return h
@@ -57,9 +62,15 @@ func (h *hubSite) serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if slug == hubSlug {
+	h.mu.Lock()
+	other, isMore := h.more[slug]
+	h.mu.Unlock()
+	if slug == hubSlug || isMore {
 		h.mu.Lock()
 		ids := append([]int64(nil), h.ids...)
+		if isMore {
+			ids = append([]int64(nil), other...)
+		}
 		status := h.hubStatus
 		dates := make(map[int64]string, len(h.cardDates))
 		for id, d := range h.cardDates {
@@ -77,12 +88,16 @@ func (h *hubSite) serve(w http.ResponseWriter, r *http.Request) {
 			if date == "" {
 				date = "2030-01-01"
 			}
-			fmt.Fprintf(&b, `<li itemscope itemtype="http://schema.org/Event">
+			class := ""
+			if h.multi[id] {
+				class = "has_multiple_sessions "
+			}
+			fmt.Fprintf(&b, `<li class="%s" itemscope itemtype="http://schema.org/Event">
 	<a itemprop="url" href="/evento/session-%d">
 		<h3 itemprop="name">Session %d</h3>
 		<span itemprop="startDate" content="%s">%s</span>
 	</a>
-</li>`, id, id, date, date)
+</li>`, class, id, id, date, date)
 		}
 		b.WriteString("</ul></body></html>")
 		fmt.Fprint(w, b.String())
@@ -128,6 +143,10 @@ func (p *recordingPublisher) EnqueueDiscovered(ctx context.Context, d *event.Dis
 		p.published = append(p.published, *d)
 	}
 	return queued, err
+}
+
+func (p *recordingPublisher) ApplyChange(ctx context.Context, c event.Changed) (bool, error) {
+	return p.q.ApplyChange(ctx, c)
 }
 
 func (p *recordingPublisher) count(id int64) int {

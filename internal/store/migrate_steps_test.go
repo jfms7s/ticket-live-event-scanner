@@ -33,7 +33,7 @@ func TestFailedMigrationRollsBack(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := todayDB(t, filepath.Join(t.TempDir(), "x.db"))
-			requireMigrate(t, db)
+			requireMigration1(t, db)
 			db.SetMaxOpenConns(1) // the failed transaction's connection is reused
 			schema, data := dump(t, db, masterQuery), dump(t, db, dataQuery)
 
@@ -76,7 +76,7 @@ func TestCrashDuringMigrationLeavesNoPartOfIt(t *testing.T) {
 	requireVersion(t, db, "0")
 	requireSame(t, "sqlite_master", dump(t, db, masterQuery), "")
 	requireMigrate(t, db)
-	requireVersion(t, db, "1")
+	requireVersion(t, db, "2")
 }
 
 // Processes migrating at once take turns, and each migration runs once. The

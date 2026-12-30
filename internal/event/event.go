@@ -26,6 +26,32 @@ type Discovered struct {
 	// HubSlug is the tracked hub page that listed this session (empty on a
 	// manual retry of an event stored before hubs were recorded).
 	HubSlug string `json:"hub_slug,omitempty"`
+	// MultipleSessions marks a hub card that stands for several dates, so
+	// its date says nothing about the stored one. Set on cards only.
+	MultipleSessions bool `json:"-"`
+}
+
+// Kinds of change to a stored session, as event_changes stores them.
+const (
+	ChangeDate    = "date_changed"
+	ChangeRemoved = "removed_from_hub"
+	// ChangeBack records a removed session listed again; nothing is sent.
+	ChangeBack = "back_on_hub"
+)
+
+// Changed is a change to a stored session. The scraper fills EventID, Kind
+// and the dates; the poller adds the rest from the events row when it sends.
+type Changed struct {
+	EventID int64
+	Kind    string
+	Title   string
+	Venue   string
+	URL     string
+	// OldDate is the stored date before the change; NewDate is set for
+	// ChangeDate only.
+	OldDate   string
+	NewDate   string
+	Purchased bool
 }
 
 // NotificationSent is the result of a Telegram send that Telegram confirmed

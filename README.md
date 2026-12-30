@@ -1,6 +1,6 @@
 # ticket-live-event-scanner
 
-Watches ticketline.pt for new events and posts each one to a Telegram chat, tracks whether the notification was delivered, and serves a small web dashboard with a manual retry. It is one Go service, `cmd/web-ui-api`, with no message broker: a long-running process that scrapes ticketline.pt every hour and sends the weekly digest on Sunday evening (unless `DIGEST_ENABLED=false`), queues a notification for each new session and delivers them (Telegram messages and calendar-invite emails, with retries; a channel without its credentials is disabled, not fatal), serves the API and the dashboard, and keeps all state in a SQLite file (WAL) on a volume, plus a React frontend in `web/frontend`, built into the `web-ui-api` binary (`go:embed`) and served by it at `/`, same origin as `/api`. Images are built and pushed to GHCR when a `v*` tag is pushed (or the workflow is run by hand from `main`, which pushes `:<sha>`), and only after the checks below pass. Tag a commit that is already on `main`: the workflow's first job (`.github/scripts/release-gate.sh`) refuses a tag on any other commit, and a manual run from any other branch or a tag, before anything is built.
+Watches ticketline.pt for new events and posts each one to a Telegram chat, tracks whether the notification was delivered, and serves a small web dashboard with a manual retry. It is one Go service, `cmd/web-ui-api`, with no message broker: a long-running process that scrapes ticketline.pt every hour and sends the weekly digest on Sunday evening (unless `DIGEST_ENABLED=false`), queues a notification for each new session and for a known one whose date moved or that left its hub page (see "Change alerts"), and delivers them (Telegram messages and calendar-invite emails, with retries; a channel without its credentials is disabled, not fatal), serves the API and the dashboard, and keeps all state in a SQLite file (WAL) on a volume, plus a React frontend in `web/frontend`, built into the `web-ui-api` binary (`go:embed`) and served by it at `/`, same origin as `/api`. Images are built and pushed to GHCR when a `v*` tag is pushed (or the workflow is run by hand from `main`, which pushes `:<sha>`), and only after the checks below pass. Tag a commit that is already on `main`: the workflow's first job (`.github/scripts/release-gate.sh`) refuses a tag on any other commit, and a manual run from any other branch or a tag, before anything is built.
 
 ## Deploying
 
@@ -8,6 +8,16 @@ Watches ticketline.pt for new events and posts each one to a Telegram chat, trac
 - **On a cluster:** the Helm chart [`ticket-live-event-scanner-helm`](https://github.com/jfms7s/helm-charts/tree/main/charts/ticket-live-event-scanner-helm). Render it with `helm template`, or install it. A fresh install needs `database.sqlite.allowEmpty: true` for its first start, because an empty database is otherwise refused.
 - **Images:** pushing a `v*` tag builds `ghcr.io/jfms7s/ticket-live-event-scanner-web-ui-api` for amd64 and arm64, tagged with the release. There is no `latest` tag, so set the chart's `webUiApi.image.tag` to a release. Merging to `main` pushes nothing.
 - **One replica only:** the pod owns the SQLite file on its volume.
+
+## Change alerts
+
+Each hourly run also compares the hub cards with the stored sessions, at no extra requests. Only events that are not removed from the dashboard and are dated today or later (Europe/Lisbon) are compared.
+
+- **Date moved:** `📅 Date moved: Title`, `8 Nov 2026 → 15 Nov 2026`, venue and link. Cards carry the day only, so a change of time alone is not seen; the stored time of day is kept. Nothing is said when either date is missing or unreadable, when the card stands for several dates, when the card's date is already past, or when hub pages disagree. There is no limit on the number of date alerts in a run.
+- **No longer listed:** `⚠️ No longer listed: Title (was 8 Nov 2026)`, "It may be cancelled or moved." (plus "You have a ticket." when purchased) and link. Only when every hub page of the run parsed with at least one card and none lists the session, and only for a session whose own hub page was among them: pausing a watch announces nothing. A row stored before hubs were recorded learns its hub the next time a page lists it. More than 5 such sessions on one hub in a run are taken as a site change: none is announced and an `ERROR` is logged.
+- A session listed again is recorded and not announced (an unsent "no longer listed" alert for it is dropped), so a later removal is announced again.
+- The history is the `event_changes` table. It is saved in one transaction with the new date and the queued alert, so a retried or concurrent run announces a change once. Delivery is the same as for any notification (retries; a crash right after a send can repeat it).
+- The dashboard shows the latest Telegram notification of an event, change alerts included. **Retry** sends the latest change alert again if it has not been sent and is still true; otherwise it announces the event, as before.
 
 ## Weekly digest and its catch-up
 
@@ -67,6 +77,7 @@ All the app's state is the one SQLite file at `DATABASE_PATH`. Losing it, or goi
 Everything that happened after the backup was taken is lost, and some of it is sent again:
 
 - **Sessions first found after the backup are announced again.** The first scrape after the restart does not find them in the database and treats those still listed on ticketline.pt as new, so the shared channel gets each one a second time. With daily backups that is at most a day's worth.
+- **Date moves and removals seen after the backup are announced again** by the first scrape.
 - **Notifications still queued or retrying when the backup was taken are sent again,** even those delivered since (Telegram messages and calendar-invite emails).
 - **The weekly digest can be posted again.** Each week's digest is recorded as a row in the `digests` table (see "Weekly digest and its catch-up"). A restore between Sunday 19:00 and Monday 19:00 Lisbon of a backup taken before that Sunday's 19:00 has no row for the week, so the app treats the digest as missed and posts it to the shared channel a second time as a catch-up. To avoid it, do one of:
   - restore after Monday 19:00 Lisbon, when the catch-up window is over;

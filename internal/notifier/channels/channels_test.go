@@ -130,10 +130,14 @@ func TestFromEnvEnablesBothChannelsAndTheirSendersWork(t *testing.T) {
 	if id, err := c.Senders.Telegram(ctx, d); err != nil || id != "3" {
 		t.Errorf("telegram sender = %q, %v", id, err)
 	}
+	change := event.Changed{Kind: event.ChangeRemoved, Title: "T", OldDate: "2030-01-01"}
+	if id, err := c.Senders.Change(ctx, change); err != nil || id != "3" {
+		t.Errorf("change alert = %q, %v", id, err)
+	}
 	if id, err := c.Digest(ctx, "<b>digest</b>"); err != nil || id != "3" {
 		t.Errorf("digest sender = %q, %v", id, err)
 	}
-	if want := []string{"/bottok/sendMessage", "/bottok/sendMessage"}; !reflect.DeepEqual(*paths, want) {
+	if want := []string{"/bottok/sendMessage", "/bottok/sendMessage", "/bottok/sendMessage"}; !reflect.DeepEqual(*paths, want) {
 		t.Errorf("telegram requests = %v, want %v", *paths, want)
 	}
 	p := event.Purchased{EventID: 2, Title: "T", EventDate: "2026-03-15T21:00"}

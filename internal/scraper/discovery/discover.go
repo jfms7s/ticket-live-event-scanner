@@ -14,10 +14,21 @@ import (
 )
 
 // Discover fetches every tracked hub page and publishes any new sessions
-// found on them. It never crawls site-wide listings.
+// found on them, then saves what changed on the known ones. It never crawls
+// site-wide listings.
 func (s *Scraper) Discover(ctx context.Context) error {
-	var errorCount int
 	today := s.now().In(lisbon).Format(dateLayout)
+	s.seen = map[int64][]parsedCard{}
+	s.parsed = map[string]bool{}
+	err := s.scrapeHubs(ctx, today)
+	// The changes of the pages that did parse are saved even when another
+	// hub failed.
+	return errors.Join(err, s.applyChanges(ctx, today))
+}
+
+// scrapeHubs scrapes each configured hub page in turn.
+func (s *Scraper) scrapeHubs(ctx context.Context, today string) error {
+	var errorCount int
 
 	for i, hubSlug := range s.cfg.HubPages {
 		select {
@@ -113,6 +124,7 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 		return fmt.Errorf("hub page %d: no session cards found (markup change?)", hubID)
 	}
 
+	s.see(hubSlug, sessions)
 	hub.SessionsSeen = len(sessions)
 	for _, sess := range sessions {
 		if isFutureSession(sess.EventDate, today) {
