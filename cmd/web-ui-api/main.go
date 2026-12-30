@@ -70,6 +70,8 @@ type options struct {
 	// stop is called once the server is up and returns the channel whose
 	// closing starts the shutdown (SIGINT or SIGTERM in production).
 	stop func() <-chan struct{}
+	// listen, when set, replaces net.Listen.
+	listen func(network, address string) (net.Listener, error)
 	// onListen, when set, is told the address the server listens on.
 	onListen func(net.Addr)
 }
@@ -151,12 +153,20 @@ func manualRun(ctx context.Context, db *sql.DB, ch channels.Channels, o options)
 	return nil
 }
 
-// serve starts the delivery poller, the schedulers, the backup and the HTTP
-// server, waits for o.stop, and shuts them down. cancel stops the poller and
-// the jobs.
+// serve binds the server's address, starts the delivery poller, the
+// schedulers, the backup and the HTTP server, waits for o.stop, and shuts them
+// down. cancel stops the poller and the jobs.
 func serve(ctx context.Context, cancel context.CancelFunc, db *sql.DB, ch channels.Channels, o options) error {
 	cfg := o.cfg
 	runLog := runs.SQLStore{DB: db}
+
+	// Bind before starting any background work: a process that cannot listen
+	// must not scrape, post the digest, send or back up on its way out.
+	// Connections made from here on wait until the server is serving.
+	ln, err := listen(cfg.ListenAddr, o.listen, o.onListen)
+	if err != nil {
+		return err
+	}
 
 	// The delivery poller sends what the outbox holds.
 	poller := deliver.New(db, ch.Senders, ch.TelegramGap)
@@ -188,25 +198,35 @@ func serve(ctx context.Context, cancel context.CancelFunc, db *sql.DB, ch channe
 
 	background := allDone(pollerDone, schedulersDone, backupDone)
 	serverErr := make(chan error, 1)
-	if err := startServer(server, o.onListen, serverErr); err != nil {
-		return abort(cancel, background, err)
-	}
+	startServer(server, ln, serverErr)
+	stop := o.stop()
 	select {
-	case <-o.stop():
+	case <-stop:
 		shutdownAll(server, cancel, background, httpStopTimeout, backgroundStopTimeout)
 		return nil
 	case err := <-serverErr:
 		// Drop the connections still open, so no handler runs against the
 		// database after run closes it.
 		server.Close()
-		return abort(cancel, background, err)
+		return abort(cancel, background, stop, err)
 	}
 }
 
 // abort stops the background work after the server failed and returns err.
-func abort(cancel context.CancelFunc, background <-chan struct{}, err error) error {
+// Closing stop ends the wait: the signals are caught by then, so a SIGINT or
+// SIGTERM would otherwise do nothing until the background work is done.
+func abort(cancel context.CancelFunc, background, stop <-chan struct{}, err error) error {
 	cancel()
-	stopBackground(background, backgroundStopTimeout)
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		stopBackground(background, backgroundStopTimeout)
+	}()
+	select {
+	case <-waited:
+	case <-stop:
+		log.Println("Stop signal received; closing the database without waiting for the background work")
+	}
 	return err
 }
 
@@ -234,23 +254,31 @@ func buildHandler(app *api.App, cfg config.Config) http.Handler {
 	return handler
 }
 
-// startServer binds the server's address and serves in the background. A
-// bind failure is returned; a later serve failure is sent to serverErr.
-func startServer(server *http.Server, onListen func(net.Addr), serverErr chan<- error) error {
-	ln, err := net.Listen("tcp", server.Addr)
+// listen binds address with bind (net.Listen when nil) and tells onListen,
+// when set, where it listens.
+func listen(address string, bind func(network, address string) (net.Listener, error), onListen func(net.Addr)) (net.Listener, error) {
+	if bind == nil {
+		bind = net.Listen
+	}
+	ln, err := bind("tcp", address)
 	if err != nil {
-		return fmt.Errorf("Server error: %w", err)
+		return nil, fmt.Errorf("Server error: %w", err)
 	}
 	if onListen != nil {
 		onListen(ln.Addr())
 	}
+	return ln, nil
+}
+
+// startServer serves on ln in the background; a serve failure is sent to
+// serverErr.
+func startServer(server *http.Server, ln net.Listener, serverErr chan<- error) {
 	go func() {
 		log.Printf("Starting HTTP server on %s", server.Addr)
 		if err := server.Serve(ln); err != nil && err != http.ErrServerClosed {
 			serverErr <- fmt.Errorf("Server error: %w", err)
 		}
 	}()
-	return nil
 }
 
 // shutdownAll stops HTTP, stops the poller and the jobs and waits for the

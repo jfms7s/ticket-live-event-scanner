@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -13,9 +14,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/notifier/channels"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/runs"
@@ -54,9 +57,12 @@ func hermetic(t *testing.T) {
 
 func openDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := store.Open(context.Background(), store.Options{
-		Path: filepath.Join(t.TempDir(), "test.db"), AllowEmpty: true,
-	})
+	return openAt(t, filepath.Join(t.TempDir(), "test.db"))
+}
+
+func openAt(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := store.Open(context.Background(), store.Options{Path: path, AllowEmpty: true})
 	if err != nil {
 		t.Fatalf("open db: %v", err)
 	}
@@ -210,6 +216,145 @@ func TestRunFailures(t *testing.T) {
 	}
 }
 
+// schedulersOn turns the schedulers on with a scrape that fails before it
+// makes any request: the only watch in o's database is disabled.
+func schedulersOn(t *testing.T, o options) {
+	t.Helper()
+	t.Setenv("SCRAPER_ENABLED", "true")
+	t.Setenv("DIGEST_ENABLED", "true")
+	t.Setenv("TICKETLINE_HUB_PAGES", testHub)
+	db := openAt(t, o.cfg.DatabasePath)
+	disableWatch(t, db, testHub)
+	db.Close()
+}
+
+// pendingSend queues one Telegram notification in o's database and has o
+// send it with send.
+func pendingSend(t *testing.T, o *options, send func(context.Context, event.Discovered) (string, error)) {
+	t.Helper()
+	db := openAt(t, o.cfg.DatabasePath)
+	queued, err := (&outbox.Queue{DB: db}).EnqueueDiscovered(context.Background(), &event.Discovered{EventID: 1, Title: "Show"})
+	if err != nil || !queued {
+		t.Fatalf("enqueue = %v, %v", queued, err)
+	}
+	db.Close()
+	o.channels = func() channels.Channels {
+		c := testChannels()
+		c.Senders.Telegram = send
+		return c
+	}
+}
+
+func TestRunBindFailureStartsNoBackgroundWork(t *testing.T) {
+	hermetic(t)
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+
+	o := testOptions(t)
+	o.cfg.ListenAddr = taken.Addr().String()
+	schedulersOn(t, o)
+	var sends atomic.Int32
+	pendingSend(t, &o, func(context.Context, event.Discovered) (string, error) {
+		sends.Add(1)
+		return "id", nil
+	})
+	logs := captureLog(t)
+
+	if err := run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "Server error") {
+		t.Fatalf("run = %v, want a Server error", err)
+	}
+
+	if _, err := os.Stat(o.cfg.BackupDir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stat backup dir = %v, want it not to exist", err)
+	}
+	for _, job := range []string{"scrape:", "digest:", "backup:"} {
+		if strings.Contains(logs.String(), job) {
+			t.Errorf("%s was started; log %q", job, logs.String())
+		}
+	}
+	if n := sends.Load(); n != 0 {
+		t.Errorf("%d notifications sent, want 0", n)
+	}
+	sum, err := runs.NewReader(runs.SQLStore{DB: openAt(t, o.cfg.DatabasePath)}).Summary(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.Latest) != 0 {
+		t.Errorf("runs recorded: %v, want none", sum.Latest)
+	}
+}
+
+func TestRunStartupJobsRunOnce(t *testing.T) {
+	hermetic(t)
+	o := testOptions(t)
+	schedulersOn(t, o)
+	// Stop at once: shutdown still waits for the start-up runs.
+	stop := make(chan struct{})
+	close(stop)
+	o.stop = func() <-chan struct{} { return stop }
+	logs := captureLog(t)
+
+	if err := run(context.Background(), o); err != nil {
+		t.Fatalf("run = %v, want nil", err)
+	}
+
+	for _, job := range []string{"scrape", "digest", "backup"} {
+		if n := strings.Count(logs.String(), job+": running"); n != 1 {
+			t.Errorf("%s ran %d times at start-up, want 1; log %q", job, n, logs.String())
+		}
+	}
+}
+
+// brokenListener fails its Accept once broken is closed.
+type brokenListener struct {
+	net.Listener
+	broken <-chan struct{}
+}
+
+func (l brokenListener) Accept() (net.Conn, error) {
+	<-l.broken
+	return nil, errors.New("accept broke")
+}
+
+func TestRunStopSignalEndsWaitAfterServeFailure(t *testing.T) {
+	hermetic(t)
+	o := testOptions(t)
+	// A send that ignores its cancellation keeps the background work busy.
+	sending, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	pendingSend(t, &o, func(ctx context.Context, _ event.Discovered) (string, error) {
+		close(sending)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return "", ctx.Err()
+	})
+	o.listen = func(network, address string) (net.Listener, error) {
+		ln, err := net.Listen(network, address)
+		return brokenListener{ln, sending}, err
+	}
+	stop := make(chan struct{})
+	o.stop = func() <-chan struct{} { return stop }
+
+	result := make(chan error, 1)
+	go func() { result <- run(context.Background(), o) }()
+
+	// The send is cancelled only once run is giving up on the server.
+	select {
+	case <-cancelled:
+	case <-time.After(waitFor):
+		t.Fatal("the send was not cancelled")
+	}
+	close(stop)
+	// waitFor is shorter than backgroundStopTimeout.
+	if err := recvErr(t, result); err == nil || !strings.Contains(err.Error(), "accept broke") {
+		t.Fatalf("run = %v, want the serve error", err)
+	}
+}
+
 func TestManualRun(t *testing.T) {
 	hermetic(t)
 	tests := []struct {
@@ -322,12 +467,13 @@ func slowServer(t *testing.T) (server *http.Server, release func()) {
 			<-block
 		}),
 	}
-	addrCh := make(chan net.Addr, 1)
-	if err := startServer(server, func(a net.Addr) { addrCh <- a }, make(chan error, 1)); err != nil {
+	ln, err := listen(server.Addr, nil, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	startServer(server, ln, make(chan error, 1))
 	go func() {
-		if resp, err := http.Get("http://" + (<-addrCh).String()); err == nil {
+		if resp, err := http.Get("http://" + ln.Addr().String()); err == nil {
 			resp.Body.Close()
 		}
 	}()
@@ -359,24 +505,26 @@ func TestShutdownAll(t *testing.T) {
 	})
 }
 
-func TestStartServer(t *testing.T) {
+func TestListenAndStartServer(t *testing.T) {
 	t.Run("bind error", func(t *testing.T) {
 		taken, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer taken.Close()
-		err = startServer(&http.Server{Addr: taken.Addr().String()}, nil, make(chan error, 1))
+		_, err = listen(taken.Addr().String(), nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "Server error") {
-			t.Fatalf("startServer = %v, want a Server error", err)
+			t.Fatalf("listen = %v, want a Server error", err)
 		}
 	})
 	t.Run("closing the server is not an error", func(t *testing.T) {
 		serverErr := make(chan error, 1)
 		server := &http.Server{Addr: "127.0.0.1:0"}
-		if err := startServer(server, nil, serverErr); err != nil {
+		ln, err := listen(server.Addr, nil, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
+		startServer(server, ln, serverErr)
 		server.Close()
 		select {
 		case err := <-serverErr:
@@ -392,7 +540,7 @@ func TestAbort(t *testing.T) {
 	bg := make(chan struct{})
 	close(bg)
 	want := errors.New("boom")
-	if got := abort(func() { cancelled = true }, bg, want); got != want || !cancelled {
+	if got := abort(func() { cancelled = true }, bg, nil, want); got != want || !cancelled {
 		t.Fatalf("abort = %v cancelled=%v", got, cancelled)
 	}
 }
