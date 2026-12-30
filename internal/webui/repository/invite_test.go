@@ -20,10 +20,7 @@ func insertInviteTestEvent(t *testing.T, db *sql.DB, id int64) {
 
 func readInvite(t *testing.T, db *sql.DB, id int64) (status, errMsg *string) {
 	t.Helper()
-	ev, err := GetEvent(context.Background(), db, id, time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("GetEvent: %v", err)
-	}
+	ev := visibleEvent(t, db, id, time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC))
 	return ev.InviteStatus, ev.InviteError
 }
 

@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
 	"github.com/jfms7s/ticket-live-event-scanner/internal/store"
+	"github.com/jfms7s/ticket-live-event-scanner/internal/webui/repository"
 )
 
 // setupTestDB creates a migrated, file-based SQLite database in a temp dir.
@@ -44,6 +46,22 @@ func insertEvent(t *testing.T, db *sql.DB, id int64, slug string) {
 	`, id, slug, "Title "+slug); err != nil {
 		t.Fatalf("Failed to insert test event %d: %v", id, err)
 	}
+}
+
+// storedEvent reads a visible event back from the database.
+func storedEvent(t *testing.T, db *sql.DB, id int64) *repository.EventResponse {
+	t.Helper()
+	events, err := repository.ListEvents(context.Background(), db, "", time.Now())
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	for i := range events {
+		if events[i].ID == id {
+			return &events[i]
+		}
+	}
+	t.Fatalf("event %d is not listed", id)
+	return nil
 }
 
 // getJSON GETs path, requires 200 and decodes the body into out.

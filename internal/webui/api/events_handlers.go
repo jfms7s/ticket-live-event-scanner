@@ -31,27 +31,6 @@ func (app *App) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, events)
 }
 
-// handleGetEvent returns a single event by ID.
-func (app *App) handleGetEvent(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-
-	eventResp, err := repository.GetEvent(r.Context(), app.db, id, time.Now())
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "event not found")
-		return
-	}
-	if err != nil {
-		log.Printf("Error getting event %d: %v", id, err)
-		writeError(w, http.StatusInternalServerError, "internal server error")
-		return
-	}
-
-	writeJSON(w, http.StatusOK, eventResp)
-}
-
 // handleRetrigger queues another Telegram notification for the event (the
 // dashboard's Retry). The earlier notifications stay as the history.
 func (app *App) handleRetrigger(w http.ResponseWriter, r *http.Request) {

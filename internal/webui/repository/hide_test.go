@@ -37,9 +37,6 @@ func TestHideEventKeepsRowOutOfTheAPI(t *testing.T) {
 		t.Fatalf("ListEvents after hiding 1 = %v, want only event 2", events)
 	}
 
-	if _, err := GetEvent(ctx, db, 1, now); !errors.Is(err, sql.ErrNoRows) {
-		t.Errorf("GetEvent(hidden) err = %v, want sql.ErrNoRows", err)
-	}
 	if _, err := SetEventPurchased(ctx, db, 1, true); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("SetEventPurchased(hidden) err = %v, want sql.ErrNoRows", err)
 	}

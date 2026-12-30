@@ -39,11 +39,3 @@ type NotificationInEventResponse struct {
 	Error             *string `json:"error"`
 	TriggeredBy       string  `json:"triggered_by"`
 }
-
-// NotificationResponse is a standalone notification in the JSON API
-// response: the nested shape plus event_id. encoding/json flattens the
-// embedded struct, so its fields appear at the top level.
-type NotificationResponse struct {
-	NotificationInEventResponse
-	EventID int64 `json:"event_id"`
-}

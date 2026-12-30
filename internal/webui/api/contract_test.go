@@ -1,16 +1,12 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
-	"github.com/jfms7s/ticket-live-event-scanner/internal/outbox"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/webui/repository"
 )
@@ -67,73 +63,27 @@ func TestEventJSONContract(t *testing.T) {
 	}
 }
 
-// TestNotificationResponseJSONUnchanged pins GET /api/notifications to the
-// shape it had before NotificationResponse embedded
-// NotificationInEventResponse: the same keys and values (only the key order
-// within each object moved, which JSON clients don't see).
-func TestNotificationResponseJSONUnchanged(t *testing.T) {
-	db := setupTestDB(t)
-	defer db.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := db.ExecContext(ctx, `INSERT INTO events (id, slug, title, url, discovered_at) VALUES (98164, 'e', 'E', 'http://example.com', '2026-08-17T09:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.ExecContext(ctx, `
-		INSERT INTO notifications (event_id, status, telegram_message_id, attempted_at, confirmed_at, error, triggered_by)
-		VALUES (98164, 'sent', '1337', '2026-08-17T10:00:00Z', '2026-08-17T10:01:00Z', NULL, 'scraper'),
-		       (98164, 'failed', NULL, '2026-08-17T11:00:00Z', '2026-08-17T11:01:00Z', 'boom', 'manual-retry')`); err != nil {
-		t.Fatal(err)
-	}
-
-	app := &App{db: db, queue: &outbox.Queue{DB: db}}
-	server := httptest.NewServer(app.NewMux())
-	defer server.Close()
-
-	resp, err := http.Get(server.URL + "/api/notifications")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// The response the flat pre-embedding struct produced for these rows.
-	const before = `[
-		{"id":2,"event_id":98164,"status":"failed","telegram_message_id":null,"attempted_at":"2026-08-17T11:00:00Z","confirmed_at":"2026-08-17T11:01:00Z","error":"boom","triggered_by":"manual-retry"},
-		{"id":1,"event_id":98164,"status":"sent","telegram_message_id":"1337","attempted_at":"2026-08-17T10:00:00Z","confirmed_at":"2026-08-17T10:01:00Z","error":null,"triggered_by":"scraper"}
-	]`
-	var got, want any
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatalf("decode response %s: %v", body, err)
-	}
-	if err := json.Unmarshal([]byte(before), &want); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("GET /api/notifications = %s\nwant (as JSON) %s", body, before)
-	}
-}
-
 func TestErrorResponsesAreJSON(t *testing.T) {
 	_, server := plainServer(t)
 
 	cases := []struct {
+		method    string
 		path      string
+		body      string
 		status    int
 		wantError string
 	}{
-		{"/api/events/abc", http.StatusBadRequest, "invalid event ID"},
-		{"/api/events/999", http.StatusNotFound, "event not found"},
-		{"/api/events?status=bogus", http.StatusBadRequest, "status must be 'active' or 'finished'"},
-		{"/api/notifications?status=bogus", http.StatusBadRequest, "status must be 'pending', 'sent', or 'failed'"},
+		{http.MethodPatch, "/api/events/abc/purchased", `{"purchased":true}`, http.StatusBadRequest, "invalid event ID"},
+		{http.MethodDelete, "/api/events/999", "", http.StatusNotFound, "event not found"},
+		{http.MethodGet, "/api/events?status=bogus", "", http.StatusBadRequest, "status must be 'active' or 'finished'"},
 	}
 	for _, tc := range cases {
-		t.Run(tc.path, func(t *testing.T) {
-			resp, err := http.Get(server.URL + tc.path)
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, server.URL+tc.path, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
 				t.Fatal(err)
 			}
