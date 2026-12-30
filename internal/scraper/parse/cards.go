@@ -9,12 +9,16 @@ import (
 	"golang.org/x/net/html"
 )
 
-// similarEventsClass marks ticketline.pt's "similar events" widget on hub
-// pages. Its cards are other shows, not sessions of this hub.
-const similarEventsClass = "similar_events"
+// similarEventsClass and topListClass mark the widgets on ticketline.pt's hub
+// pages ("similar events" and the site-wide top of the week) whose cards are
+// other shows, not sessions of this hub.
+const (
+	similarEventsClass = "similar_events"
+	topListClass       = "top_list"
+)
 
 // ParseHubSessions extracts the session cards from a venue/series hub page,
-// skipping everything inside the similar-events widget. unreadable counts the
+// skipping everything inside those widgets. unreadable counts the
 // cards left out for having no readable event ID.
 func ParseHubSessions(body string) (events []event.Discovered, unreadable int, err error) {
 	doc, err := html.Parse(strings.NewReader(body))
@@ -29,10 +33,10 @@ func ParseHubSessions(body string) (events []event.Discovered, unreadable int, e
 }
 
 // findEventCards recursively finds all Event microdata items in the
-// document, without descending into the similar-events widget (matched by
+// document, without descending into the other shows' widgets (matched by
 // whole class token).
 func findEventCards(n *html.Node, events *[]event.Discovered) {
-	if n.Type == html.ElementNode && hasClass(n, similarEventsClass) {
+	if n.Type == html.ElementNode && (hasClass(n, similarEventsClass) || hasClass(n, topListClass)) {
 		return
 	}
 	if n.Type == html.ElementNode && n.Data == "li" {

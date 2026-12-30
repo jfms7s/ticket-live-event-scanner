@@ -21,6 +21,7 @@ A run is **complete** when every watched hub page was scraped without error and 
   - The first comparison of a session (including the first run after the upgrade) is saved without an alert. So is a date taken on changing hubs when the pages had shown it with different dates, or when it had changed hubs before.
   - Nothing is said when either date is missing or unreadable, when the card stands for several dates, or when the date is past.
   - There is no limit on the number of date alerts in a run.
+  - A card without a readable ID is logged as a `WARN`: while one is there, nothing is ever announced as gone.
 - **No longer listed:** `⚠️ No longer listed: Title (was 8 Nov 2026)`, "It may be cancelled or moved." (plus "You have a ticket." when purchased) and link.
   - The session must be missing from every complete run for at least 24 hours and at least 3 such runs, and be dated tomorrow or later. So a cancellation is announced a day after it disappears at the earliest, and never for a session that is today or tomorrow when it disappears.
   - An incomplete run doesn't count. Listing the session again, on any run, starts the wait from zero, also after it was announced.

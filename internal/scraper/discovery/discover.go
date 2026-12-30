@@ -125,6 +125,9 @@ func (s *Scraper) fetchHubPage(ctx context.Context, hubSlug string, hubID int64,
 		return fmt.Errorf("hub page %d: no session cards found (markup change?)", hubID)
 	}
 
+	if unreadable > 0 {
+		log.Printf("WARN hub page %d: %d card(s) without a readable ID; no session counts as missing this run", hubID, unreadable)
+	}
 	s.view.see(hubSlug, sessions, unreadable)
 	hub.SessionsSeen = len(sessions)
 	for _, sess := range sessions {
