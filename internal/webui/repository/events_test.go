@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 )
@@ -37,12 +38,8 @@ func TestGetEventWithNotifications(t *testing.T) {
 		t.Fatalf("Failed to insert test notification: %v", err)
 	}
 
-	// Test the GetEvent function directly
 	// The stored event date is 2026-08-22; fix the clock either side of it.
-	event, err := GetEvent(ctx, db, 98164, time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("Failed to get event: %v", err)
-	}
+	event := visibleEvent(t, db, 98164, time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC))
 
 	if event.ID != 98164 {
 		t.Fatalf("Expected event ID 98164, got %d", event.ID)
@@ -56,11 +53,24 @@ func TestGetEventWithNotifications(t *testing.T) {
 		t.Fatalf("Expected 1 notification, got %d", len(event.Notifications))
 	}
 
-	later, err := GetEvent(ctx, db, 98164, time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("Failed to get event: %v", err)
-	}
+	later := visibleEvent(t, db, 98164, time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC))
 	if later.Status != "finished" {
 		t.Fatalf("Expected status 'finished' after the event date, got %q", later.Status)
 	}
+}
+
+// visibleEvent returns the event as ListEvents has it.
+func visibleEvent(t *testing.T, db *sql.DB, id int64, now time.Time) EventResponse {
+	t.Helper()
+	events, err := ListEvents(context.Background(), db, "", now)
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	for _, e := range events {
+		if e.ID == id {
+			return e
+		}
+	}
+	t.Fatalf("event %d is not listed", id)
+	return EventResponse{}
 }

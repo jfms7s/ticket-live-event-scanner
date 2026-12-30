@@ -69,26 +69,6 @@ func queryEvents(ctx context.Context, db *sql.DB, status string, now time.Time) 
 	return events, nil
 }
 
-// GetEvent returns one visible event with its notifications and its status
-// computed as of now. A hidden event is reported as sql.ErrNoRows.
-func GetEvent(ctx context.Context, db *sql.DB, id int64, now time.Time) (*EventResponse, error) {
-	row := db.QueryRowContext(ctx, `SELECT `+eventColumns+`
-		FROM events
-		WHERE id = ? AND hidden = 0`, id)
-	e, err := scanEvent(row, now)
-	if err != nil {
-		return nil, err
-	}
-
-	notifs, err := GetNotificationsForEvent(ctx, db, id)
-	if err != nil {
-		return nil, fmt.Errorf("get notifications: %w", err)
-	}
-	e.Notifications = notifs
-
-	return &e, nil
-}
-
 // rowScanner is the Scan method shared by *sql.Row and *sql.Rows.
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -99,8 +79,7 @@ const eventColumns = `id, slug, title, venue, category, event_date, url, image_u
 		       invite_status, invite_error, hub_slug`
 
 // scanEvent scans one eventColumns row, computes its status as of now and
-// starts it with an empty notification list. Errors (sql.ErrNoRows
-// included) are returned unwrapped.
+// starts it with an empty notification list. Errors are returned unwrapped.
 func scanEvent(s rowScanner, now time.Time) (EventResponse, error) {
 	var e EventResponse
 	if err := s.Scan(&e.ID, &e.Slug, &e.Title, &e.Venue, &e.Category, &e.EventDate, &e.URL, &e.ImageURL,

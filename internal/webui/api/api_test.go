@@ -48,14 +48,20 @@ func insertEvent(t *testing.T, db *sql.DB, id int64, slug string) {
 	}
 }
 
-// storedEvent reads an event back from the database.
+// storedEvent reads a visible event back from the database.
 func storedEvent(t *testing.T, db *sql.DB, id int64) *repository.EventResponse {
 	t.Helper()
-	ev, err := repository.GetEvent(context.Background(), db, id, time.Now())
+	events, err := repository.ListEvents(context.Background(), db, "", time.Now())
 	if err != nil {
-		t.Fatalf("GetEvent %d: %v", id, err)
+		t.Fatalf("ListEvents: %v", err)
 	}
-	return ev
+	for i := range events {
+		if events[i].ID == id {
+			return &events[i]
+		}
+	}
+	t.Fatalf("event %d is not listed", id)
+	return nil
 }
 
 // getJSON GETs path, requires 200 and decodes the body into out.

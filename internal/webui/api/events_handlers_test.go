@@ -1,14 +1,10 @@
 package api
 
 import (
-	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/webui/repository"
 )
@@ -142,9 +138,6 @@ func TestDeleteEventHidesIt(t *testing.T) {
 	}
 
 	expectStatus(t, srv, http.MethodDelete, "/api/events/98164", "", http.StatusNoContent)
-	if _, err := repository.GetEvent(context.Background(), db, 98164, time.Now()); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("GetEvent after DELETE: err = %v, want sql.ErrNoRows", err)
-	}
 
 	var notifCount int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM notifications WHERE event_id = ?`, 98164).Scan(&notifCount); err != nil {

@@ -10,32 +10,6 @@ import (
 // UTC, second precision.
 const timestampLayout = "2006-01-02T15:04:05Z"
 
-// GetNotificationsForEvent returns eventID's notifications, newest attempt
-// first.
-func GetNotificationsForEvent(ctx context.Context, db *sql.DB, eventID int64) ([]NotificationInEventResponse, error) {
-	rows, err := db.QueryContext(ctx, `SELECT `+notificationColumns+`
-		FROM notifications
-		WHERE event_id = ? AND channel = 'telegram'
-		ORDER BY attempted_at DESC`, eventID)
-	if err != nil {
-		return nil, fmt.Errorf("query notifications: %w", err)
-	}
-	defer rows.Close()
-
-	notifs := []NotificationInEventResponse{}
-	for rows.Next() {
-		_, n, err := scanNotification(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan notification row: %w", err)
-		}
-		notifs = append(notifs, n)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rows error: %w", err)
-	}
-	return notifs, nil
-}
-
 // listNotificationsByEvent returns every notification grouped by event id,
 // newest attempt first within each event, in a single query.
 func listNotificationsByEvent(ctx context.Context, db *sql.DB) (map[int64][]NotificationInEventResponse, error) {
