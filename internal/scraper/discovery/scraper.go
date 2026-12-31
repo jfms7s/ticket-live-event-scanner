@@ -64,6 +64,8 @@ type HubStats struct {
 // queued: false means the session already had one.
 type enqueuer interface {
 	EnqueueDiscovered(ctx context.Context, d *event.Discovered) (bool, error)
+	// ApplyChange saves changes to known sessions and queues their alerts.
+	ApplyChange(ctx context.Context, changes ...event.Changed) (bool, error)
 }
 
 // Scraper discovers new events from the configured hub pages and queues
@@ -77,7 +79,11 @@ type Scraper struct {
 	knownIDs map[int64]bool
 	skipped  skipStore
 	skipIDs  map[int64]bool
-	// now is the clock "future session" is counted against.
+	// tracked is the visible events as they were before this run, view what
+	// this run's hub pages showed.
+	tracked map[int64]trackedEvent
+	view    runView
+	// now is the clock of "future session" and of how long one is missing.
 	now func() time.Time
 	// hubTimeout and hubFloor bound each hub's budget (see the constants
 	// and hubBudget); tests shorten them.

@@ -50,6 +50,9 @@ func FromEnv() Channels {
 		c.Senders.Telegram = func(ctx context.Context, d event.Discovered) (string, error) {
 			return telegram.SendTelegramMessage(ctx, tcfg.BotToken, tcfg.ChatID, d)
 		}
+		c.Senders.Change = func(ctx context.Context, ch event.Changed) (string, error) {
+			return telegram.SendChanged(ctx, tcfg.BotToken, tcfg.ChatID, ch)
+		}
 		c.Digest = func(ctx context.Context, text string) (string, error) {
 			return telegram.SendText(ctx, tcfg.BotToken, tcfg.ChatID, text)
 		}

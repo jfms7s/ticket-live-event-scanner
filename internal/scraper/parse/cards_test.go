@@ -9,7 +9,7 @@ import (
 // parseOne parses a page that must hold exactly one hub session.
 func parseOne(t *testing.T, html string) event.Discovered {
 	t.Helper()
-	events, err := ParseHubSessions(html)
+	events, _, err := ParseHubSessions(html)
 	if err != nil {
 		t.Fatalf("ParseHubSessions failed: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestParseHubSessionsLazyLoadedImage(t *testing.T) {
 </body>
 </html>`
 
-	events, err := ParseHubSessions(body)
+	events, _, err := ParseHubSessions(body)
 	if err != nil {
 		t.Fatalf("ParseHubSessions failed: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestParseHubSessionsEmptyPage(t *testing.T) {
 </body>
 </html>`
 
-	events, err := ParseHubSessions(html)
+	events, _, err := ParseHubSessions(html)
 	if err != nil {
 		t.Fatalf("ParseHubSessions failed: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestParseHubSessionsMultipleEvents(t *testing.T) {
 </body>
 </html>`
 
-	events, err := ParseHubSessions(html)
+	events, _, err := ParseHubSessions(html)
 	if err != nil {
 		t.Fatalf("ParseHubSessions failed: %v", err)
 	}
@@ -227,7 +227,10 @@ func TestParseHubSessionsInvalidEventURL(t *testing.T) {
 </body>
 </html>`
 
-	events, err := ParseHubSessions(html)
+	events, unreadable, err := ParseHubSessions(html)
+	if unreadable == 0 {
+		t.Error("the card without a readable ID was not counted")
+	}
 	if err != nil {
 		t.Fatalf("ParseHubSessions failed: %v", err)
 	}
@@ -273,7 +276,7 @@ func TestParseHubSessionsSkipsSimilarEventsWidget(t *testing.T) {
 </div>
 </body></html>`
 
-			events, err := ParseHubSessions(body)
+			events, _, err := ParseHubSessions(body)
 			if err != nil {
 				t.Fatalf("ParseHubSessions failed: %v", err)
 			}
@@ -292,7 +295,7 @@ func TestParseHubSessionsSkipsSimilarEventsWidget(t *testing.T) {
 // widget, so its cards are kept.
 func TestParseHubSessionsMatchesWholeClassToken(t *testing.T) {
 	body := `<div class="not_similar_events_list"><ul>` + hubCard("3001", "x", "X") + `</ul></div>`
-	events, err := ParseHubSessions(body)
+	events, _, err := ParseHubSessions(body)
 	if err != nil {
 		t.Fatalf("ParseHubSessions failed: %v", err)
 	}

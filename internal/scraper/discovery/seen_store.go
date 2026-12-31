@@ -33,6 +33,9 @@ func (s *Scraper) LoadKnownIDs(ctx context.Context) error {
 	}
 	s.knownIDs = ids
 	log.Printf("Loaded %d known event IDs", len(s.knownIDs))
+	if err := s.loadTracked(ctx); err != nil {
+		return err
+	}
 
 	// The skipped set only saves requests, so a table that can't be read
 	// means re-fetching those sessions, not failing the run.

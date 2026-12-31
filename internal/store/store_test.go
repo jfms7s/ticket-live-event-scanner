@@ -255,10 +255,10 @@ func TestMigratedColumns(t *testing.T) {
 	}
 	want := map[string][]string{
 		"events": {"id", "slug", "title", "venue", "category", "event_date", "url", "image_url",
-			"discovered_at", "purchased", "invite_status", "invite_error", "hidden", "hub_slug"},
+			"discovered_at", "purchased", "invite_status", "invite_error", "hidden", "hub_slug", "date_compared", "hub_disagreed", "missing_since", "missing_runs"},
 		"notifications": {"id", "event_id", "status", "telegram_message_id", "attempted_at",
 			"confirmed_at", "error", "triggered_by", "delivery_seq", "channel", "dedup_key", "attempts",
-			"next_attempt_at", "last_attempt_started_at"},
+			"next_attempt_at", "last_attempt_started_at", "change_id"},
 	}
 	for table, cols := range want {
 		if got := orderedColumns(t, db, table); !slices.Equal(got, cols) {

@@ -75,6 +75,18 @@ func sendText(ctx context.Context, client *http.Client, apiBaseURL, chatID, text
 	})
 }
 
+// SendChanged posts the alert for a change to a stored session, as a plain
+// message, and returns its message_id.
+func SendChanged(ctx context.Context, botToken, chatID string, c event.Changed) (string, error) {
+	client := &http.Client{Timeout: 20 * time.Second}
+	apiBaseURL := fmt.Sprintf("https://api.telegram.org/bot%s", botToken)
+	return sendChanged(ctx, client, apiBaseURL, chatID, c)
+}
+
+func sendChanged(ctx context.Context, client *http.Client, apiBaseURL, chatID string, c event.Changed) (string, error) {
+	return sendText(ctx, client, apiBaseURL, chatID, formatChanged(c))
+}
+
 // post calls a Bot API method with form data and returns the sent
 // message's message_id.
 func post(ctx context.Context, client *http.Client, apiBaseURL, method string, data url.Values) (string, error) {

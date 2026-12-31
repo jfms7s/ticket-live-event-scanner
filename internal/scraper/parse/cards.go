@@ -2,42 +2,46 @@ package parse
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jfms7s/ticket-live-event-scanner/internal/event"
 	"golang.org/x/net/html"
 )
 
-// similarEventsClass marks ticketline.pt's "similar events" widget on hub
-// pages. Its cards are other shows, not sessions of this hub.
-const similarEventsClass = "similar_events"
+// similarEventsClass and topListClass mark the widgets on ticketline.pt's hub
+// pages ("similar events" and the site-wide top of the week) whose cards are
+// other shows, not sessions of this hub.
+const (
+	similarEventsClass = "similar_events"
+	topListClass       = "top_list"
+)
 
 // ParseHubSessions extracts the session cards from a venue/series hub page,
-// skipping everything inside the similar-events widget.
-func ParseHubSessions(body string) ([]event.Discovered, error) {
+// skipping everything inside those widgets. unreadable counts the
+// cards left out for having no readable event ID.
+func ParseHubSessions(body string) (events []event.Discovered, unreadable int, err error) {
 	doc, err := html.Parse(strings.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("parse HTML: %w", err)
+		return nil, 0, fmt.Errorf("parse HTML: %w", err)
 	}
 
-	var events []event.Discovered
 	findEventCards(doc, &events)
-	return events, nil
+	n := len(events)
+	events = slices.DeleteFunc(events, func(e event.Discovered) bool { return e.EventID == 0 })
+	return events, n - len(events), nil
 }
 
 // findEventCards recursively finds all Event microdata items in the
-// document, without descending into the similar-events widget (matched by
+// document, without descending into the other shows' widgets (matched by
 // whole class token).
 func findEventCards(n *html.Node, events *[]event.Discovered) {
-	if n.Type == html.ElementNode && hasClass(n, similarEventsClass) {
+	if n.Type == html.ElementNode && (hasClass(n, similarEventsClass) || hasClass(n, topListClass)) {
 		return
 	}
 	if n.Type == html.ElementNode && n.Data == "li" {
 		if isEventCard(n) {
-			evt := extractEventFromCard(n)
-			if evt != nil && evt.EventID != 0 {
-				*events = append(*events, *evt)
-			}
+			*events = append(*events, *extractEventFromCard(n))
 		}
 	}
 
@@ -77,6 +81,7 @@ func extractEventFromCard(n *html.Node) *event.Discovered {
 	evt.EventDate = itemprops["startDate"]
 
 	evt.Category = extractCategory(n)
+	evt.MultipleSessions = hasClass(n, "has_multiple_sessions")
 
 	return evt
 }

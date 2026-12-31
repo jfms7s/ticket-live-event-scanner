@@ -106,7 +106,7 @@ func TestMigrateFreshDatabaseIsVersion1WithTodaysSchema(t *testing.T) {
 	dir := t.TempDir()
 	today := todayDB(t, filepath.Join(dir, "today.db"))
 	fresh := openFile(t, filepath.Join(dir, "fresh.db"))
-	requireMigrate(t, fresh)
+	requireMigration1(t, fresh)
 
 	requireVersion(t, fresh, "1")
 	requireSame(t, "sqlite_master", dump(t, fresh, masterQuery), dump(t, today, masterQuery))
@@ -117,7 +117,7 @@ func TestMigrateUpgradesTodaysDatabaseUntouched(t *testing.T) {
 	db := todayDB(t, filepath.Join(dir, "today.db"))
 	schema, data := dump(t, db, masterQuery), dump(t, db, dataQuery)
 
-	requireMigrate(t, db)
+	requireMigration1(t, db)
 
 	requireVersion(t, db, "1")
 	requireSame(t, "sqlite_master", dump(t, db, masterQuery), schema)
@@ -127,6 +127,30 @@ func TestMigrateUpgradesTodaysDatabaseUntouched(t *testing.T) {
 	copyPath := filepath.Join(dir, "copy.db")
 	mustExec(t, db, `VACUUM INTO ?`, copyPath)
 	requireVersion(t, openFile(t, copyPath), "1")
+}
+
+// The next release's migration only adds to what migration 1 left.
+func TestMigration2AddsTheChangeHistory(t *testing.T) {
+	db := todayDB(t, filepath.Join(t.TempDir(), "x.db"))
+	const old = `SELECT e.id, slug, title, url, status, event_id FROM events e, notifications`
+	data := dump(t, db, old)
+
+	requireMigrate(t, db)
+
+	requireVersion(t, db, "2")
+	requireSame(t, "data", dump(t, db, old), data)
+	mustExec(t, db, `INSERT INTO event_changes (event_id, kind, detected_at) VALUES (1, 'back_on_hub', 'now')`)
+	mustExec(t, db, `UPDATE notifications SET change_id = 1`)
+	if _, err := db.Exec(`INSERT INTO event_changes (event_id, kind, detected_at) VALUES (1, 'other', 'now')`); err == nil {
+		t.Error("an unknown kind was accepted")
+	}
+}
+
+func requireMigration1(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if err := migrate(context.Background(), db, migrations[:1]); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 }
 
 // shape lists the columns and indexes, which unlike sqlite_master's text do
@@ -158,7 +182,7 @@ func TestMigrateUpgradesAnOlderDatabase(t *testing.T) {
 
 	requireMigrate(t, db)
 
-	requireVersion(t, db, "1")
+	requireVersion(t, db, "2")
 	requireSame(t, "data", dump(t, db, old), data)
 	fresh := openFile(t, filepath.Join(dir, "fresh.db"))
 	requireMigrate(t, fresh)
@@ -176,21 +200,21 @@ func TestMigrateTwiceWritesNothing(t *testing.T) {
 	before := scalar(t, watcher, `PRAGMA data_version`)
 	requireMigrate(t, db)
 	requireSame(t, "data_version", scalar(t, watcher, `PRAGMA data_version`), before)
-	requireVersion(t, db, "1")
+	requireVersion(t, db, "2")
 }
 
 func TestOpenRefusesANewerDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.db")
 	db := openFile(t, path)
-	mustExec(t, db, `PRAGMA user_version = 2`)
+	mustExec(t, db, `PRAGMA user_version = 3`)
 
 	_, err := Open(context.Background(), Options{Path: path, AllowEmpty: true})
-	for _, want := range []string{"version 2", "only knows up to 1", "newer release", "backup"} {
+	for _, want := range []string{"version 3", "only knows up to 2", "newer release", "backup"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("Open = %v, want an error containing %q", err, want)
 		}
 	}
-	requireVersion(t, db, "2")
+	requireVersion(t, db, "3")
 	requireSame(t, "sqlite_master", dump(t, db, masterQuery), "")
 }
 
@@ -208,7 +232,7 @@ func TestPreviousReleaseStatementsRunOnAnUpgradedDatabase(t *testing.T) {
 	db := todayDB(t, filepath.Join(t.TempDir(), "x.db"))
 	requireMigrate(t, db)
 	mustExec(t, db, schemaV0)
-	requireVersion(t, db, "1")
+	requireVersion(t, db, "2")
 }
 
 func TestMigrateFailureLeavesTheDatabaseAsItWas(t *testing.T) {
